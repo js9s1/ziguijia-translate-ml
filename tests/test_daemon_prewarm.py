@@ -66,8 +66,29 @@ class TestPrewarmChoices:
         needs_tts, needs_translate = prewarm_choices(run_func, {"ocr_only": "yes"})
         assert (needs_tts, needs_translate) == (False, False)
 
+    @pytest.mark.parametrize(
+        "run_func",
+        [
+            "_run_video_whisper_translate_only_job",
+            "_run_video_ning_whisper_translate_only_job",
+        ],
+    )
+    def test_whisper_translate_only_jobs_need_translate(self, run_func):
+        needs_tts, needs_translate = prewarm_choices(run_func, {})
+        assert (needs_tts, needs_translate) == (False, True)
+
     def test_ocr_extract_job_needs_nothing(self):
         assert prewarm_choices("_run_ocr_only_job", {}) == (False, False)
+
+    @pytest.mark.parametrize(
+        "run_func",
+        [
+            "_run_video_extract_srt_job",
+            "_run_video_ning_extract_srt_job",
+        ],
+    )
+    def test_extract_srt_jobs_need_nothing(self, run_func):
+        assert prewarm_choices(run_func, {}) == (False, False)
 
     def test_unknown_job_needs_nothing(self):
         assert prewarm_choices("_run_unknown_job", {}) == (False, False)

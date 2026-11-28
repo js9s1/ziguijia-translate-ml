@@ -32,11 +32,15 @@ _HANDLER_MODULES: dict[str, tuple[str, str]] = {
     "_run_video_job": ("video_ning_job", "_run_video_job"),
     "_run_video_ning_ocr_job": ("video_ning_job", "_run_video_ning_ocr_job"),
     "_run_video_ning_ocr_translate_only_job": ("video_ning_job", "_run_video_ning_ocr_translate_only_job"),
+    "_run_video_ning_whisper_translate_only_job": ("video_ning_job", "_run_video_ning_whisper_translate_only_job"),
+    "_run_video_ning_extract_srt_job": ("video_ning_job", "_run_video_ning_extract_srt_job"),
     "_run_video_ning_auto_job": ("video_ning_job", "_run_video_ning_auto_job"),
     "_run_video_custom_job": ("video_custom_job", "_run_video_custom_job"),
     "_run_video_auto_job": ("video_custom_job", "_run_video_auto_job"),
     "_run_video_ocr_job": ("video_custom_job", "_run_video_ocr_job"),
     "_run_video_ocr_translate_only_job": ("video_custom_job", "_run_video_ocr_translate_only_job"),
+    "_run_video_whisper_translate_only_job": ("video_custom_job", "_run_video_whisper_translate_only_job"),
+    "_run_video_extract_srt_job": ("video_custom_job", "_run_video_extract_srt_job"),
     "_run_ocr_only_job": ("video_ocr_job", "_run_ocr_only_job"),
 }
 
@@ -49,8 +53,12 @@ _JOB_TYPE_LABELS: dict[str, str] = {
     "_run_audio_segmentation_job": "音频分段合成",
     "_run_video_ocr_job": "OCR翻译视频",
     "_run_video_ocr_translate_only_job": "OCR仅翻译视频（自定义）",
+    "_run_video_whisper_translate_only_job": "语音识别仅翻译（自定义）",
+    "_run_video_extract_srt_job": "提取SRT字幕（自定义）",
     "_run_video_ning_ocr_job": "宁视频OCR翻译",
     "_run_video_ning_ocr_translate_only_job": "宁视频OCR仅翻译",
+    "_run_video_ning_whisper_translate_only_job": "宁视频语音识别仅翻译",
+    "_run_video_ning_extract_srt_job": "宁视频提取SRT字幕",
     "_run_video_ning_auto_job": "宁视频语音识别翻译",
     "_run_ocr_only_job": "视频OCR提取字幕",
 }

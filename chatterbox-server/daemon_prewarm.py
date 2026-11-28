@@ -89,9 +89,7 @@ def _start_daemon(sock_path: str, python: str, script: str, log_name: str) -> bo
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
             )
-            threading.Thread(
-                target=proc.wait, daemon=True, name=f"daemon-reap-{log_name}"
-            ).start()
+            threading.Thread(target=proc.wait, daemon=True, name=f"daemon-reap-{log_name}").start()
     except Exception:
         logger.exception("prewarm: failed to start %s", log_name)
         return False
@@ -118,9 +116,7 @@ def prewarm_tts(language: str):
         GEN_AUDIO_PYTHON,
     )
 
-    if not _ensure_daemon(
-        GEN_AUDIO_DAEMON_SOCK, GEN_AUDIO_PYTHON, GEN_AUDIO_DAEMON_SCRIPT, "gen_audio_daemon.log"
-    ):
+    if not _ensure_daemon(GEN_AUDIO_DAEMON_SOCK, GEN_AUDIO_PYTHON, GEN_AUDIO_DAEMON_SCRIPT, "gen_audio_daemon.log"):
         return
     lang = str(language or "en")
     try:
@@ -145,9 +141,7 @@ def prewarm_translate():
         TRANSLATE_PYTHON,
     )
 
-    if not _ensure_daemon(
-        TRANSLATE_DAEMON_SOCK, TRANSLATE_PYTHON, TRANSLATE_DAEMON_SCRIPT, "translate_daemon.log"
-    ):
+    if not _ensure_daemon(TRANSLATE_DAEMON_SOCK, TRANSLATE_PYTHON, TRANSLATE_DAEMON_SCRIPT, "translate_daemon.log"):
         return
     try:
         resp = _request(TRANSLATE_DAEMON_SOCK, {"cmd": "ensure_model"}, timeout=1800.0)
@@ -176,7 +170,9 @@ _TTS_JOB_TYPES = {
 # only translate when ocr_only != "yes" (filtered in _run_prewarm).
 _TRANSLATE_JOB_TYPES = {
     "_run_video_ocr_translate_only_job",
+    "_run_video_whisper_translate_only_job",
     "_run_video_ning_ocr_translate_only_job",
+    "_run_video_ning_whisper_translate_only_job",
     "_run_video_ocr_job",
     "_run_video_ning_ocr_job",
     "_run_video_ning_auto_job",
