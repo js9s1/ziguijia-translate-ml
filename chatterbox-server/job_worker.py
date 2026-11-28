@@ -15,6 +15,7 @@ import time
 
 import psutil
 from db_schema import JOB_COLUMNS
+from job_errors import humanize_job_error
 from job_params import get_job_params
 from job_types import JobStatus, _get_run_func
 from valkey_util import publish_job_status
@@ -176,15 +177,19 @@ def _try_mark_failed(jq, access_code, error_msg):
     can reset it manually.
     """
     now = _now_str()
+    raw_error = str(error_msg) if error_msg is not None else ""
+    # Map known FFmpeg/media failures to a short message for the result
+    # page.  The raw message is still in the job log and server error log.
+    user_error = (humanize_job_error(raw_error) or raw_error)[:500]
     for attempt in range(2):
         try:
             conn = jq._get_conn()
             conn.execute(
                 "UPDATE jobs SET status = ?, error = ?, failed_at = ?, status_changed_at = ? WHERE access_code = ?",
-                (JobStatus.FAILED.value, error_msg, now, now, access_code),
+                (JobStatus.FAILED.value, user_error, now, now, access_code),
             )
             conn.commit()
-            publish_job_status(access_code, JobStatus.FAILED.value, error=error_msg)
+            publish_job_status(access_code, JobStatus.FAILED.value, error=user_error)
             return
         except sqlite3.Error:
             if attempt == 0:
