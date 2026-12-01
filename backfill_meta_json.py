@@ -2,8 +2,8 @@
 """Backfill segment_*_meta.json for all video jobs missing them.
 
 Reads ``combined_segment_*.wav`` files, gets duration via ``ffprobe``,
-extracts text/chunks/speaker from ``output_adjusted.srt``, pulls job
-params from ``jobs.db``, and writes ``segment_*_meta.json``.
+extracts text/chunks/speaker from ``output_adjusted.srt``, and writes
+``segment_*_meta.json``.
 
 No heavy torch/tts imports — safe to run on a server.
 """
@@ -113,27 +113,6 @@ def backfill_one(output_dir: str, db_path: str, dry_run: bool = False):
             subs = list(srt_mod.parse(f.read()))
         for i, sub in enumerate(subs):
             srt_map[i] = sub.content.strip()
-
-    # Load job params from DB
-    access_code = os.path.basename(output_dir).rsplit("-", 1)[-1]
-    params = {}
-    try:
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT temperature, target_language, cfg_weight, exaggeration FROM jobs WHERE access_code = ?",
-            (access_code,),
-        ).fetchone()
-        if row:
-            params = dict(row)
-        conn.close()
-    except Exception:
-        pass  # params stay at defaults
-
-    temperature = params.get("temperature", 0.8)
-    target_language = params.get("target_language", "en")
-    cfg_weight = params.get("cfg_weight", 0.5)
-    exaggeration = params.get("exaggeration", 0.5)
 
     # Build the single cache_meta.json
     created = 0

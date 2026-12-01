@@ -2,8 +2,8 @@
 
 The web UI renders engine-specific audio controls from these schemas instead
 of hard-coding one flat set of sliders for every pipeline.  The engine is
-resolved server-side from target_language; the browser only uses the returned
-schema to decide what to render.
+resolved server-side from target_language plus an optional user choice; the
+browser only uses the returned schema to decide what to render.
 
 Keep this module dependency-light: it is imported by middleware and the API
 routes, not by the GPU job subprocesses.
@@ -14,6 +14,12 @@ from __future__ import annotations
 import json
 import math
 from typing import Any
+
+from config import (
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+    CHATTERBOX_TEMPERATURE,
+)
 
 AUDIO_PIPELINES = {"tts", "srt", "video_ning", "video_custom"}
 
@@ -31,7 +37,7 @@ _CHATTERBOX_FIELDS = [
         "min": 0.2,
         "max": 1.2,
         "step": 0.01,
-        "default": 0.6,
+        "default": CHATTERBOX_TEMPERATURE,
         "help": "越高输出越随机，越低越稳定",
     },
     {
@@ -41,7 +47,7 @@ _CHATTERBOX_FIELDS = [
         "min": 0.0,
         "max": 1.5,
         "step": 0.01,
-        "default": 0.25,
+        "default": CHATTERBOX_CFG_WEIGHT,
         "help": "控制生成音频与提示的契合度",
     },
     {
@@ -51,7 +57,7 @@ _CHATTERBOX_FIELDS = [
         "min": 0.0,
         "max": 1.0,
         "step": 0.01,
-        "default": 0.3,
+        "default": CHATTERBOX_EXAGGERATION,
         "help": "口音/语气的夸张程度",
     },
 ]
@@ -64,7 +70,7 @@ _CHATTERBOX_ID_FIELDS = [
         "min": 0.2,
         "max": 1.2,
         "step": 0.01,
-        "default": 0.6,
+        "default": CHATTERBOX_TEMPERATURE,
         "help": "印尼语微调模型使用温度控制输出随机性",
     },
 ]
@@ -76,15 +82,72 @@ _SCHEMAS = {
 
 _CANTONESE_CODES = {"yue", "zh-hk", "zh-yue", "cantonese"}
 
+# Languages the Chatterbox multilingual checkpoint supports.
+_CHATTERBOX_LANGUAGES = frozenset(
+    {
+        "ar",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fi",
+        "fr",
+        "he",
+        "hi",
+        "it",
+        "ja",
+        "ko",
+        "ms",
+        "nl",
+        "no",
+        "pl",
+        "pt",
+        "ru",
+        "sv",
+        "sw",
+        "tr",
+        "zh",
+    }
+)
+# VoxCPM2 supports every language exposed by /api/languages.  Chatterbox has
+# no Cantonese/Vietnamese/Thai checkpoints, so those are VoxCPM-only.
+_VOXCPM_ONLY_LANGUAGES = frozenset({"yue", "vi", "th"})
 
-def resolve_audio_engine(target_language: str | None) -> str:
-    """Map a target language to the audio engine that will handle it."""
-    code = str(target_language or "").strip().lower()
+
+def _canonical_language(target_language: str | None) -> str:
+    code = str(target_language or "").strip().lower().replace("_", "-")
     if code in _CANTONESE_CODES:
-        return "voxcpm"
+        return "yue"
+    return code or "en"
+
+
+def supported_audio_engines(target_language: str | None) -> list[str]:
+    """Return the engines that can speak *target_language*, default first."""
+    code = _canonical_language(target_language)
     if code == "id":
-        return "chatterbox_id"
-    return "chatterbox"
+        return ["chatterbox_id", "voxcpm"]
+    if code in _CHATTERBOX_LANGUAGES:
+        return ["chatterbox", "voxcpm"]
+    if code in _VOXCPM_ONLY_LANGUAGES:
+        return ["voxcpm"]
+    # Unknown/legacy language codes keep the old Chatterbox default.
+    return ["chatterbox"]
+
+
+def resolve_audio_engine(
+    target_language: str | None,
+    requested_engine: str | None = None,
+) -> str:
+    """Resolve the engine for a language, honouring an explicit valid choice."""
+    engines = supported_audio_engines(target_language)
+    if requested_engine:
+        requested = str(requested_engine).strip().lower()
+        if requested not in engines:
+            code = _canonical_language(target_language)
+            raise ValueError(f"Engine {requested!r} is not supported for language {code!r}")
+        return requested
+    return engines[0]
 
 
 def _voxcpm_fields() -> list[dict[str, Any]]:
@@ -93,14 +156,12 @@ def _voxcpm_fields() -> list[dict[str, Any]]:
     try:
         from config import (
             VOXCPM_CFG_VALUE,
-            VOXCPM_HIFI_CLONE,
             VOXCPM_INFERENCE_TIMESTEPS,
             VOXCPM_RETRY_BADCASE,
             VOXCPM_SEED,
         )
     except Exception:
         VOXCPM_CFG_VALUE = 2.0
-        VOXCPM_HIFI_CLONE = True
         VOXCPM_INFERENCE_TIMESTEPS = 10
         VOXCPM_RETRY_BADCASE = True
         VOXCPM_SEED = 42
@@ -143,13 +204,6 @@ def _voxcpm_fields() -> list[dict[str, Any]]:
             "default": bool(VOXCPM_RETRY_BADCASE),
             "help": "音频明显过长时换种子重试（最多 3 次）",
         },
-        {
-            "key": "hifi_clone",
-            "label": "Hi-fi 克隆",
-            "type": "bool",
-            "default": bool(VOXCPM_HIFI_CLONE),
-            "help": "用参考片段+文稿复刻语气；关闭则仅克隆音色",
-        },
     ]
 
 
@@ -159,17 +213,24 @@ def _fields_for(engine: str) -> list[dict[str, Any]]:
     return _SCHEMAS.get(engine, _CHATTERBOX_FIELDS)
 
 
-def get_audio_param_schema(pipeline: str, target_language: str | None) -> dict[str, Any]:
+def get_audio_param_schema(
+    pipeline: str,
+    target_language: str | None,
+    requested_engine: str | None = None,
+) -> dict[str, Any]:
     """Return the browser-facing schema for an audio pipeline/language."""
     pipeline = str(pipeline or "tts").strip().lower()
     if pipeline not in AUDIO_PIPELINES:
         raise ValueError(f"Unknown audio pipeline: {pipeline}")
-    engine = resolve_audio_engine(target_language)
+    engines = supported_audio_engines(target_language)
+    engine = resolve_audio_engine(target_language, requested_engine)
     return {
         "pipeline": pipeline,
         "language": str(target_language or "en"),
         "engine": engine,
         "engine_label": _ENGINE_LABELS.get(engine, engine),
+        "default_engine": engines[0],
+        "engines": [{"id": code, "label": _ENGINE_LABELS.get(code, code)} for code in engines],
         "fields": _fields_for(engine),
     }
 
@@ -219,11 +280,11 @@ def normalize_audio_params(
 
     *fallback* lets legacy flat form fields supply values for engines whose
     keys overlap those fields (Chatterbox temperature/cfg/exaggeration).
-    The engine is always derived from the language; a client-supplied engine
-    is ignored.
+    A client-supplied engine is honoured only when that engine supports the
+    target language; otherwise it is rejected.
     """
-    engine = resolve_audio_engine(target_language)
     submitted = _decode_raw(raw)
+    engine = resolve_audio_engine(target_language, submitted.get("engine"))
     fallback = fallback or {}
     out: dict[str, Any] = {"engine": engine}
     for field in _fields_for(engine):

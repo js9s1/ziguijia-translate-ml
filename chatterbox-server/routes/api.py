@@ -61,6 +61,7 @@ def api_param_schema():
         schema = get_audio_param_schema(
             request.args.get("pipeline", "tts"),
             request.args.get("language", "en"),
+            request.args.get("engine") or None,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400

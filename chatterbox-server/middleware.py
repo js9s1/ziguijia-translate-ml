@@ -12,15 +12,23 @@ import tempfile
 from functools import wraps
 
 import valkey
-from config import AUDIO_TRACKS_DIR, VIDEO_DIR, is_screen_recording_filename, validate_upload_filename
-from job_params import get_job_params, normalize_job_params
-from werkzeug.exceptions import HTTPException
+from config import (
+    AUDIO_TRACKS_DIR,
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+    CHATTERBOX_TEMPERATURE,
+    VIDEO_DIR,
+    is_screen_recording_filename,
+    validate_upload_filename,
+)
 from flask import jsonify, request, session
+from job_params import get_job_params, normalize_job_params
 from valkey_util import (
     InMemoryRateLimiter,
     check_rate_limit,
     get_valkey,
 )
+from werkzeug.exceptions import HTTPException
 
 logger = logging.getLogger("chatterbox_server")
 
@@ -131,10 +139,10 @@ def login_required(f):
 # ── Shared parameter parsing ──────────────────────────────
 
 _DEFAULT_PARAMS = {
-    "temperature": 0.6,
+    "temperature": CHATTERBOX_TEMPERATURE,
     "target_language": "en",
-    "cfg_weight": 0.25,
-    "exaggeration": 0.3,
+    "cfg_weight": CHATTERBOX_CFG_WEIGHT,
+    "exaggeration": CHATTERBOX_EXAGGERATION,
 }
 
 

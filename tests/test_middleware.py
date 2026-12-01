@@ -66,7 +66,7 @@ class TestParseJobParams:
 
     def test_defaults(self):
         result = parse_job_params({})
-        assert result["temperature"] == 0.6
+        assert result["temperature"] == 0.3
         assert result["target_language"] == "en"
         assert result["cfg_weight"] == 0.25
         assert result["exaggeration"] == 0.3
@@ -82,6 +82,16 @@ class TestParseJobParams:
         assert result["audio_params"]["engine"] == "voxcpm"
         assert result["audio_params"]["cfg_value"] == 2.5
         assert result["audio_params"]["inference_timesteps"] == 12
+
+    def test_explicit_engine_passthrough(self):
+        result = parse_job_params(
+            {
+                "target_language": "en",
+                "audio_params": '{"engine": "voxcpm", "cfg_value": 2.5}',
+            }
+        )
+        assert result["audio_params"]["engine"] == "voxcpm"
+        assert result["audio_params"]["cfg_value"] == 2.5
 
     def test_nested_job_params_extracts_video_and_output(self):
         result = parse_job_params(

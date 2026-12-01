@@ -1,9 +1,9 @@
 # 子归家视频翻译系统 (Ziguijia Video Translation)
 
 Web-based pipeline that translates 杨宁's dharma talk videos (ziguijia.com) into other
-languages, re-speaks them with a voice-clone TTS (Chatterbox, trained on the speaker's
-voice), retimes the video track to stay lip/gesture-synced with the new audio, and burns
-in translated subtitles.
+languages, re-speaks them with a voice-clone TTS (Chatterbox or VoxCPM2, trained on the
+speaker's voice), retimes the video track to stay lip/gesture-synced with the new audio,
+and burns in translated subtitles.
 
 Runs on an AMD Strix Halo APU (gfx1151) with ROCm for ML inference and VAAPI for video
 encoding.
@@ -35,7 +35,7 @@ encoding.
 |---|---|---|
 | `gunicorn` | Web UI + job queue | `start_server.sh` / `stop_server.sh` |
 | `valkey-server` | Shared job queue + pub/sub | started/stopped by the scripts |
-| TTS daemon (`gen_audio_daemon.py`) | Chatterbox voice-clone TTS; VoxCPM2 for Cantonese (`yue`) | detached; auto-started by `gen_audio.py` clients or prewarmed when the worker picks up a job; auto-exits when the GPU is hot while idle, after a short post-job grace (`GEN_AUDIO_IDLE_TEMPERATURE` / `GEN_AUDIO_IDLE_GRACE_SECS`) |
+| TTS daemon (`gen_audio_daemon.py`) | Chatterbox voice-clone TTS; VoxCPM2 for every language (selectable when Chatterbox also supports it) | detached; auto-started by `gen_audio.py` clients or prewarmed when the worker picks up a job; auto-exits when the GPU is hot while idle, after a short post-job grace (`GEN_AUDIO_IDLE_TEMPERATURE` / `GEN_AUDIO_IDLE_GRACE_SECS`) |
 | translate daemon (`translate_daemon.py`) | HY-MT machine translation | detached; auto-started by `translate_srt.py` clients or prewarmed when the worker picks up a job; auto-exits when the GPU is hot while idle (`TRANSLATE_IDLE_TEMPERATURE`) |
 | OCR daemon (`rapid_videocr_daemon.py`) | RapidOCR (burned-in zh subtitles) | started/stopped by the scripts; also shared with the batch pipeline |
 | `jobs_tui.py` | Terminal job monitor | manual |
@@ -115,18 +115,29 @@ next to the Vulkan binary, or point `WHISPER_LIB_DIR` at them. Rebuild with
 
 ## TTS (gen_audio) key behaviours
 
-- **Cantonese (`yue`)** — uses VoxCPM2 (2B, 48 kHz) instead of Chatterbox. One
-  shared instance serves the daemon and generations are serialized; translation
-  modes are UI-hidden for this language.
-- **VoxCPM2 cloning is hi-fi by default** — `assets/ning_prompt.wav` (5.6 s cut
-  of `std_ning.wav`) plus its verbatim `ning_prompt.txt` transcript are passed as
-  the continuation prompt *and* the isolated reference, which is VoxCPM2's
-  maximum-similarity setup. A speaker-specific `{speaker}_voice.wav` joins the
-  hi-fi path only when a matching `{speaker}_voice.txt` exists; otherwise it
-  falls back to reference-only cloning.
+- **Engine choice** — Chatterbox and VoxCPM2 are both offered when the language
+  is supported by both; otherwise the only supported engine is selected
+  automatically. Cantonese, Vietnamese, and Thai are VoxCPM2-only. One shared
+  VoxCPM2 (2B, 48 kHz) instance serves the daemon and generations are
+  serialized; translation modes are UI-hidden for Cantonese.
+- **Shared reference clip** — Chatterbox also uses `assets/ning_prompt.wav`
+  (the 5.6 s / 35.62–41.22 s cut of `std_ning.wav`); the full `std_ning.wav`
+  was noisier. Chatterbox defaults are temperature `0.3`, CFG weight `0.25`,
+  and exaggeration `0.3`; these live in `chatterbox-server/config.py` as the
+  single source used by the schema, job handlers, subprocesses, and UI fallback.
+- **VoxCPM2 is always hi-fi** — `assets/ning_prompt.wav` is always the
+  reference clip and is passed as both the continuation prompt and the
+  isolated reference. The prompt transcript is
+  `ning_prompt.<language>.txt` (e.g. `ning_prompt.en.txt`), translated from the
+  source `ning_prompt.txt`; `ning_prompt.yue.txt` is the original Cantonese.
+  Regenerate the set with `python3 gen_audio/translate_prompt.py --force`.
+- **VoxCPM2 output guard** — VoxCPM occasionally collapses into a clipped /
+  square-wave signal. The daemon removes DC offset, peak-limits to 0.95, and
+  retries collapsed or broadband output with a fresh seed before it reaches the
+  client.
 - **Engine-specific audio parameters** — the web UI fetches
-  `/api/param-schema?pipeline=…&language=…` and renders only the controls for
-  the selected engine (Chatterbox vs VoxCPM2).
+  `/api/param-schema?pipeline=…&language=…&engine=…` and renders only the
+  controls for the selected engine (Chatterbox vs VoxCPM2).
 - **Canonical job envelope** — the job queue stores `{target_language, audio,
   video, output}` in `jobs.job_params`; job-specific tuning columns have been
   removed. Only lifecycle and input columns remain flat. The TTS daemon receives

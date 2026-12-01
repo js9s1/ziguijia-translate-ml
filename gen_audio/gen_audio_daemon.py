@@ -9,12 +9,13 @@ instance (Chatterbox keeps mutable per-call state, so instances cannot be
 shared).  A thread lazily loads the model for the requested language and
 swaps when the next request needs the other language.
 
-Target language ``yue`` (Cantonese) uses a shared VoxCPM2 2B model instead of
-Chatterbox.  VoxCPM2 is too large to duplicate per worker, so one instance is
-kept for the whole daemon and its generations are serialized with a lock.
-Voice cloning runs in hi-fi ("ultimate") mode: the reference clip is paired
-with its verbatim transcript so the model continues the speaker's delivery,
-falling back to reference-only cloning when no transcript exists.
+Requests select an engine (``chatterbox``, ``chatterbox_id``, or ``voxcpm``);
+the server defaults to Chatterbox and only offers VoxCPM2 where it is a valid
+choice.  VoxCPM2 is a shared 2B model instead of a per-worker instance: it is
+too large to duplicate, so one instance is kept for the whole daemon and its
+generations are serialized with a lock.  Voice cloning always runs in hi-fi
+("ultimate") mode: ``ning_prompt.wav`` is paired with its target-language
+transcript so the model continues the speaker's delivery.
 
 A global thermal gate pauses all workers while the GPU is above
 GEN_AUDIO_TEMP_LIMIT and resumes them once it cools to
@@ -52,17 +53,18 @@ Runtime files: socket + pid live in $XDG_RUNTIME_DIR/gen_audio_daemon/
 Protocol (newline-delimited JSON per request, connection-per-request):
   request  {"cmd": "ping"}
   response {"ok": true, "engine": "chatterbox",
-            "engines": ["chatterbox", "voxcpm"], "device": "..."}
+            "engines": ["chatterbox", "chatterbox_id", "voxcpm"],
+            "device": "..."}
 
-  request  {"cmd": "ensure_model", "language": "en"}
+  request  {"cmd": "ensure_model", "language": "en", "engine": "chatterbox"}
   response {"ok": true, "sr": 24000, "device": "cuda"}
 
   request  {"cmd": "tts", "text": "...", "language": "en",
-            "prompt_file": "/path/or/null", "temperature": 0.6,
-            "cfg_weight": 0.5, "exaggeration": 0.5,
+            "engine": "chatterbox",
+            "prompt_file": "/path/or/null", "temperature": 0.3,
+            "cfg_weight": 0.25, "exaggeration": 0.3,
             "params": {"cfg_value": 2.0, "inference_timesteps": 10,
-                       "seed": 42, "retry_badcase": true,
-                       "hifi_clone": true},
+                       "seed": 42, "retry_badcase": true},
             "attempt": 0,
             "output_path": "/path/segment.wav"}
   response {"ok": true, "duration": 1.23, "sr": 24000}
@@ -115,20 +117,23 @@ sys.path.insert(0, str(HERE.parent / "chatterbox-server"))
 
 from config import (  # noqa: E402
     AUDIO_PROMPT_PATH,
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
     CHATTERBOX_T3_MODEL,
+    CHATTERBOX_TEMPERATURE,
     GEN_AUDIO_DAEMON_PID,
     GEN_AUDIO_DAEMON_SOCK,
     VOXCPM_CFG_VALUE,
-    VOXCPM_HIFI_CLONE,
     VOXCPM_INFERENCE_TIMESTEPS,
     VOXCPM_MODEL,
     VOXCPM_OPTIMIZE,
-    VOXCPM_PROMPT_TEXT,
     VOXCPM_PROMPT_WAV,
     VOXCPM_RETRY_BADCASE,
     VOXCPM_RETRY_RATIO,
+    VOXCPM_RETRY_RATIO_NON_CJK,
     VOXCPM_SEED,
 )
+from job_params import resolve_audio_engine  # noqa: E402
 
 from gpu_thermal import HangGuard, ThermalGate, log_system_temp  # noqa: E402
 
@@ -188,8 +193,8 @@ _GENS_ACTIVE = 0
 _LOAD_ACTIVE = False
 _LOAD_MUTEX = threading.Lock()  # serialize loads against each other
 
-# VoxCPM2 is a 2B model (~7.3 GiB).  Keep exactly one instance for Cantonese
-# and serialize its generations: duplicating it per worker would exhaust RAM,
+# VoxCPM2 is a 2B model (~7.3 GiB).  Keep exactly one shared instance and
+# serialize its generations: duplicating it per worker would exhaust RAM,
 # and its generation path is not documented as thread-safe.
 _VOXCPM_MODEL = None
 _VOXCPM_GEN_LOCK = threading.Lock()
@@ -273,7 +278,10 @@ def _load_multilingual():
         t3_model=CHATTERBOX_T3_MODEL,
     )
     model.prepare_conditionals(AUDIO_PROMPT_PATH)
-    print(f"[daemon] multilingual TTS model ready ({device}, t3={CHATTERBOX_T3_MODEL})")
+    print(
+        f"[daemon] multilingual TTS model ready "
+        f"({device}, t3={CHATTERBOX_T3_MODEL}, prompt={AUDIO_PROMPT_PATH})"
+    )
     return model
 
 
@@ -299,19 +307,100 @@ def _load_indonesian():
     return model
 
 
+_VOXCPM_LANGUAGE_ALIASES = {
+    "zh-hk": "yue",
+    "zh-yue": "yue",
+    "cantonese": "yue",
+}
+
+
+def _canonical_language(target_language: str | None) -> str:
+    code = str(target_language or "en").strip().lower().replace("_", "-")
+    return _VOXCPM_LANGUAGE_ALIASES.get(code, code)
+
+
+def _voxcpm_retry_ratio(target_language: str | None) -> float:
+    """Use the tight CJK ratio only where tokenization makes it meaningful."""
+    if _canonical_language(target_language) in {"zh", "yue", "ja", "ko"}:
+        return VOXCPM_RETRY_RATIO
+    return VOXCPM_RETRY_RATIO_NON_CJK
+
+
+def _sanitize_voxcpm_waveform(wav):
+    """Remove DC offset and prevent hard clipping in a VoxCPM waveform."""
+    import numpy as np
+    import torch
+
+    x = np.asarray(wav, dtype=np.float32).reshape(-1)
+    finite_frac = float(np.isfinite(x).mean()) if x.size else 0.0
+    if finite_frac < 1.0:
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    if x.size:
+        x = x - float(x.mean())
+        peak = float(np.max(np.abs(x)))
+    else:
+        peak = 0.0
+    if peak > 0.95:
+        x = x * (0.95 / peak)
+    if finite_frac < 1.0 or peak > 1.0:
+        rms = float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+        print(f"[daemon] voxcpm waveform repaired: finite={finite_frac:.3f} raw_peak={peak:.3f} rms={rms:.3f}")
+    return torch.from_numpy(x).unsqueeze(0)
+
+
+def _voxcpm_quality(wav) -> tuple[bool, str]:
+    """Reject collapsed/noisy VoxCPM outputs before they reach the client."""
+    import numpy as np
+
+    x = wav.detach().cpu().numpy().reshape(-1)
+    if x.size == 0:
+        return False, "empty"
+    rms = float(np.sqrt(np.mean(x * x)))
+    if rms < 1e-4:
+        return False, "near-silent"
+    peak = float(np.max(np.abs(x)))
+    crest = peak / rms
+    if crest < 2.5:
+        # Collapsed/saturated output (the observed failure was a ±1 square
+        # wave).  Normal speech has a crest factor well above 4.
+        return False, f"collapsed/clipped (crest={crest:.2f})"
+
+    # Speech has a sparse, harmonic spectrum; a collapsed/saturated output
+    # becomes broadband (spectral flatness ~0.18 for the observed square wave).
+    win = 1024
+    if len(x) >= win:
+        frames = np.lib.stride_tricks.sliding_window_view(x, win)[::512]
+        if len(frames) > 512:
+            picks = np.linspace(0, len(frames) - 1, 512).astype(int)
+            frames = frames[picks]
+        spectrum = np.abs(np.fft.rfft(frames * np.hanning(win), axis=1)) ** 2 + 1e-20
+        flatness = np.exp(np.mean(np.log(spectrum), axis=1)) / np.mean(spectrum, axis=1)
+        flat_med = float(np.median(flatness))
+        if flat_med > 0.1:
+            return False, f"broadband/noise (flatness={flat_med:.3f})"
+    return True, ""
+
+
+def _voxcpm_transcript_path(target_language: str | None) -> str:
+    """Return the target-language transcript next to the reference WAV."""
+    code = _canonical_language(target_language)
+    stem = os.path.splitext(VOXCPM_PROMPT_WAV)[0]
+    path = f"{stem}.{code}.txt"
+    if not os.path.exists(path):
+        raise RuntimeError(f"missing VoxCPM prompt transcript for {code!r}: {path}; run gen_audio/translate_prompt.py")
+    return path
+
+
 class _VoxCPMBackend:
     """Small adapter exposing the same surface the daemon uses for TTS.
 
     ``VoxCPM.generate`` returns a 1-D NumPy waveform at 48 kHz; the daemon
     expects a ``[1, n]`` torch tensor and a ``.sr`` attribute.
 
-    With hi-fi ("ultimate") cloning enabled, the reference clip is also used
-    as the continuation prompt together with its transcript, which is what
-    VoxCPM2 needs to reproduce a speaker's rhythm and tone rather than just
-    their timbre.  A clip only joins that path when a transcript is actually
-    available for it (inline ``VOXCPM_PROMPT_TEXT`` for the default prompt,
-    otherwise a ``<clip>.txt`` sidecar) — a mismatched transcript is worse
-    than plain reference cloning.
+    VoxCPM always uses hi-fi ("ultimate") cloning: ``ning_prompt.wav`` is the
+    reference clip, and its target-language transcript is passed as the
+    continuation prompt so VoxCPM reproduces the speaker's rhythm and tone
+    rather than only their timbre.
     """
 
     def __init__(self, model, device: str):
@@ -320,50 +409,31 @@ class _VoxCPMBackend:
         self.sr = int(model.tts_model.sample_rate)
 
     @staticmethod
-    def _transcript_for(wav_path: str) -> str:
-        if VOXCPM_PROMPT_TEXT and os.path.abspath(wav_path) == os.path.abspath(VOXCPM_PROMPT_WAV):
-            return VOXCPM_PROMPT_TEXT.strip()
-        sidecar = os.path.splitext(wav_path)[0] + ".txt"
-        try:
-            with open(sidecar, encoding="utf-8") as f:
-                return f.read().strip()
-        except OSError:
-            return ""
+    def _reference_clip() -> str:
+        if not os.path.exists(VOXCPM_PROMPT_WAV):
+            raise RuntimeError(f"VoxCPM reference clip not found: {VOXCPM_PROMPT_WAV}")
+        return VOXCPM_PROMPT_WAV
 
-    def _reference_clip(self, prompt_file: str | None) -> str | None:
-        """Pick the clip to clone (transcript availability is checked later)."""
-        requested = prompt_file if prompt_file and os.path.exists(prompt_file) else None
-        if requested:
-            if self._transcript_for(requested):
-                return requested
-            # The pipeline passes the long default clip explicitly even when
-            # the caller did not choose a speaker.  Upgrade that bare default
-            # to the curated short clip, which is the only one with a
-            # transcript — otherwise hi-fi cloning silently degrades to
-            # reference-only.  Speaker-specific clips are never swapped.
-            if (
-                os.path.abspath(requested) == os.path.abspath(AUDIO_PROMPT_PATH)
-                and os.path.exists(VOXCPM_PROMPT_WAV)
-            ):
-                return VOXCPM_PROMPT_WAV
-            return requested
-        if os.path.exists(VOXCPM_PROMPT_WAV):
-            return VOXCPM_PROMPT_WAV
-        return AUDIO_PROMPT_PATH if os.path.exists(AUDIO_PROMPT_PATH) else None
+    @staticmethod
+    def _transcript_for(target_language: str | None) -> str:
+        path = _voxcpm_transcript_path(target_language)
+        with open(path, encoding="utf-8") as f:
+            transcript = f.read().strip()
+        if not transcript:
+            raise RuntimeError(f"empty VoxCPM prompt transcript: {path}")
+        return transcript
 
     def describe(self) -> str:
-        clip = self._reference_clip(None)
-        if not clip:
-            return "no reference (voice design from text)"
-        mode = "reference-only clone"
-        if VOXCPM_HIFI_CLONE and self._transcript_for(clip):
-            mode = "hi-fi clone (clip + transcript)"
-        return f"{mode}: {clip}"
+        clip = self._reference_clip()
+        return f"hi-fi clone (clip + target-language transcript): {clip}"
 
-    def generate(self, text: str, prompt_file: str | None, params: dict | None = None, attempt: int = 0):
-        import numpy as np
-        import torch
-
+    def generate(
+        self,
+        text: str,
+        target_language: str | None,
+        params: dict | None = None,
+        attempt: int = 0,
+    ):
         params = params or {}
 
         def _param(key, default, cast):
@@ -383,31 +453,45 @@ class _VoxCPMBackend:
         if seed >= 0 and attempt > 0:
             seed += attempt
         retry_badcase = _param("retry_badcase", VOXCPM_RETRY_BADCASE, bool)
-        hifi_clone = _param("hifi_clone", VOXCPM_HIFI_CLONE, bool)
 
-        kwargs = {}
-        reference = self._reference_clip(prompt_file)
-        prompt_text = self._transcript_for(reference) if (hifi_clone and reference) else ""
-        if reference:
-            if prompt_text:
-                # Same file on both paths: the upstream README calls this the
-                # maximum-similarity setup (isolated timbre + continuation).
-                kwargs["prompt_wav_path"] = reference
-                kwargs["prompt_text"] = prompt_text
-            kwargs["reference_wav_path"] = reference
+        reference = self._reference_clip()
+        prompt_text = self._transcript_for(target_language)
 
-        with _GenerationGuard(), _VOXCPM_GEN_LOCK:
-            wav = self.model.generate(
-                text,
-                cfg_value=cfg_value,
-                inference_timesteps=timesteps,
-                retry_badcase=retry_badcase,
-                retry_badcase_ratio_threshold=VOXCPM_RETRY_RATIO,
-                seed=seed if seed >= 0 else None,
-                **kwargs,
-            )
-        wav = np.asarray(wav, dtype=np.float32)
-        return torch.from_numpy(wav).unsqueeze(0)
+        # Per-segment duration guard (shared by every TTS engine).
+        # VoxCPM2's own bad-case ratio is tuned for CJK tokenization and is
+        # deliberately loose for Latin scripts, so English cues can still run
+        # 4-6x long.  Retry with a fresh seed and lower CFG, then keep the
+        # attempt closest to the expected length.
+        attempts = 3 if retry_badcase else 1
+
+        def _attempt(overrun_attempt: int):
+            call_seed = None if seed < 0 else seed + overrun_attempt
+            call_cfg = cfg_value if overrun_attempt == 0 else max(1.0, cfg_value - 0.25 * overrun_attempt)
+            with _GenerationGuard(), _VOXCPM_GEN_LOCK:
+                wav = self.model.generate(
+                    text,
+                    cfg_value=call_cfg,
+                    inference_timesteps=timesteps,
+                    # The shared duration guard does the retry loop; the
+                    # library's ratio-based retry would otherwise nest inside it.
+                    retry_badcase=False,
+                    retry_badcase_ratio_threshold=_voxcpm_retry_ratio(target_language),
+                    seed=call_seed,
+                    prompt_wav_path=reference,
+                    prompt_text=prompt_text,
+                    reference_wav_path=reference,
+                )
+            return _sanitize_voxcpm_waveform(wav)
+
+        return _generate_with_duration_guard(
+            _attempt,
+            self.sr,
+            text,
+            target_language,
+            attempts=attempts,
+            label="voxcpm",
+            quality_check=_voxcpm_quality,
+        )
 
 
 def _load_voxcpm():
@@ -423,7 +507,7 @@ def _load_voxcpm():
         ) from exc
 
     device = _choose_device()
-    print(f"[daemon] loading VoxCPM2 Cantonese model to {device}...")
+    print(f"[daemon] loading VoxCPM2 model to {device}...")
     model = VoxCPM.from_pretrained(
         VOXCPM_MODEL,
         load_denoiser=False,
@@ -431,13 +515,13 @@ def _load_voxcpm():
         device=device,
     )
     backend = _VoxCPMBackend(model, device)
-    print(f"[daemon] VoxCPM2 Cantonese model ready ({device}, sr={backend.sr})")
+    print(f"[daemon] VoxCPM2 model ready ({device}, sr={backend.sr})")
     print(f"[daemon] VoxCPM2 voice: {backend.describe()}")
     return backend
 
 
-def _ensure_thread_model(lang: str, force: bool = False):
-    """Load (or keep) the model for *lang* on this worker thread.
+def _ensure_thread_model(engine: str, force: bool = False):
+    """Load (or keep) the model for *engine* on this worker thread.
 
     Loads are coordinated against in-flight generations: ``_LOAD_ACTIVE``
     blocks new generations, the loader waits for active ones to finish,
@@ -446,10 +530,10 @@ def _ensure_thread_model(lang: str, force: bool = False):
     global _LOAD_ACTIVE, _VOXCPM_MODEL
     kind = getattr(_WORKER_TL, "kind", None)
     model = getattr(_WORKER_TL, "model", None)
-    if lang == "yue":
-        if not force and _VOXCPM_MODEL is not None:
+    if engine == "voxcpm":
+        if not force and kind == "voxcpm" and _VOXCPM_MODEL is not None:
             return _VOXCPM_MODEL
-    elif not force and kind == lang and model is not None:
+    elif not force and kind == engine and model is not None:
         return model
 
     with _GEN_COND:
@@ -465,7 +549,7 @@ def _ensure_thread_model(lang: str, force: bool = False):
         with _LOAD_MUTEX:
             import torch
 
-            if lang == "yue":
+            if engine == "voxcpm":
                 # Free this worker's Chatterbox model; the shared 2B model
                 # plus per-worker Chatterbox instances would exhaust RAM.
                 if model is not None:
@@ -476,7 +560,7 @@ def _ensure_thread_model(lang: str, force: bool = False):
                     torch.cuda.empty_cache()
                 if force or _VOXCPM_MODEL is None:
                     _VOXCPM_MODEL = _load_voxcpm()
-                _WORKER_TL.kind = "yue"
+                _WORKER_TL.kind = "voxcpm"
                 _WORKER_TL.model = None
                 _MODEL_LOADED.set()
                 return _VOXCPM_MODEL
@@ -488,14 +572,23 @@ def _ensure_thread_model(lang: str, force: bool = False):
                 gc.collect()
                 torch.cuda.empty_cache()
 
-            _WORKER_TL.model = _load_indonesian() if lang == "id" else _load_multilingual()
-            _WORKER_TL.kind = lang
+            _WORKER_TL.model = _load_indonesian() if engine == "chatterbox_id" else _load_multilingual()
+            _WORKER_TL.kind = engine
             _MODEL_LOADED.set()
             return _WORKER_TL.model
     finally:
         with _GEN_COND:
             _LOAD_ACTIVE = False
             _GEN_COND.notify_all()
+
+
+def _engine_for_request(req: dict) -> str:
+    """Resolve the engine for a daemon request (client choice or language default)."""
+    params = req.get("params") or {}
+    return resolve_audio_engine(
+        req.get("language", "en"),
+        req.get("engine") or params.get("engine"),
+    )
 
 
 # ── Generation helpers ──────────────────────────────────────
@@ -514,7 +607,7 @@ def _generate_indonesian(model, text, prompt_file, temperature):
             return model.generate(text, **kwargs)
 
 
-def _generate_with_retry(model, text, target_language, temperature, cfg_weight, exaggeration, attempts=3):
+def _generate_with_retry(model, engine, text, target_language, temperature, cfg_weight, exaggeration, attempts=3):
     for attempt in range(attempts):
         try:
             with _GenerationGuard():
@@ -532,7 +625,7 @@ def _generate_with_retry(model, text, target_language, temperature, cfg_weight, 
                 f"[daemon] non-finite audio (attempt {attempt + 1}/{attempts}) — "
                 f"reloading this worker's model and retrying"
             )
-            model = _ensure_thread_model(target_language, force=True)
+            model = _ensure_thread_model(engine, force=True)
     raise RuntimeError(f"model produced non-finite audio {attempts} times")
 
 
@@ -544,13 +637,13 @@ def _generate_with_retry(model, text, target_language, temperature, cfg_weight, 
 _SPEECH_RATE = {
     "en": 13.0, "de": 12.0, "fr": 12.0, "es": 12.0, "pt": 12.0, "it": 12.0,
     "id": 12.0, "ru": 12.0, "nl": 12.0, "tr": 12.0, "uk": 12.0, "vi": 11.0,
-    "zh": 5.0, "ja": 6.0, "ko": 7.0,
+    "zh": 5.0, "yue": 5.0, "ja": 6.0, "ko": 7.0,
 }
 
 
 def _expected_duration(text: str, lang: str) -> float:
     """Rough expected speaking time for *text* in *lang* (chars/sec + 1 s padding)."""
-    rate = _SPEECH_RATE.get(str(lang).lower(), 10.0)
+    rate = _SPEECH_RATE.get(_canonical_language(lang), 10.0)
     return len(text) / rate + 1.0
 
 
@@ -558,40 +651,82 @@ def _is_overrun(duration: float, expected: float) -> bool:
     return duration > max(4.0, expected * 2.2)
 
 
-def _generate_anchored(model, text, lang, temperature, cfg_weight, exaggeration):
-    """Generate with overrun protection (multilingual model).
+def _generate_with_duration_guard(
+    generate_attempt,
+    sr: int,
+    text: str,
+    lang: str,
+    *,
+    attempts: int = 3,
+    label: str = "tts",
+    retry_hint: str = "retrying",
+    quality_check=None,
+):
+    """Run *generate_attempt* with a shared per-segment duration/quality guard.
+
+    ``generate_attempt(attempt_index)`` returns a ``[1, samples]`` tensor.
+    If an attempt runs far longer than *text* implies, retry via the
+    backend-specific callback; if *quality_check* rejects the waveform, retry
+    with the backend's next seed/CFG.  Every engine (Chatterbox, Indonesian,
+    VoxCPM2) uses the same speech-rate model.
+    """
+    expected = _expected_duration(text, lang)
+    candidates = []
+    for attempt in range(attempts):
+        wav = generate_attempt(attempt)
+        duration = float(wav.shape[1] / sr)
+        valid, reason = quality_check(wav) if quality_check else (True, "")
+        candidates.append((not valid, abs(duration - expected), wav, duration, reason))
+        if valid and not _is_overrun(duration, expected):
+            return wav
+        if attempt < attempts - 1:
+            problem = f"rejected ({reason})" if not valid else f"overrun {duration:.1f}s"
+            print(f"[daemon] {label} {problem} for {text[:40]!r} (expected ~{expected:.1f}s) — {retry_hint}")
+
+    good = [candidate for candidate in candidates if not candidate[0]]
+    if quality_check and not good:
+        reasons = "; ".join(candidate[4] for candidate in candidates)
+        raise RuntimeError(f"{label} produced no valid audio after {attempts} attempts: {reasons}")
+
+    pool = good or candidates
+    pool.sort(key=lambda item: (item[0], item[1]))
+    best = pool[0]
+    durations = [f"{candidate[3]:.1f}s" for candidate in candidates]
+    print(
+        f"[daemon] {label} guard: all attempts problematic "
+        f"({durations} for {text[:40]!r}, expected ~{expected:.1f}s) — using best"
+    )
+    return best[2]
+
+
+def _generate_anchored(model, engine, text, lang, temperature, cfg_weight, exaggeration):
+    """Generate with Chatterbox overrun protection.
 
     If an attempt runs far longer than the text implies, retry with
     stronger CFG anchoring (0.6, then 0.8) and +0.05 °C temperature per
     attempt, then return the attempt closest to the expected duration.
     """
-    expected = _expected_duration(text, lang)
-    attempts = []
-    for attempt in range(3):
-        wav = _generate_with_retry(
+
+    def _attempt(attempt: int):
+        return _generate_with_retry(
             model,
+            engine,
             text,
             lang,
             temperature + attempt * 0.05,
             cfg_weight if attempt == 0 else max(cfg_weight, 0.5 + attempt * 0.15),
             exaggeration,
         )
-        dur = float(wav.shape[1] / model.sr)
-        attempts.append((abs(dur - expected), wav, dur))
-        if not _is_overrun(dur, expected):
-            return wav
-        print(
-            f"[daemon] tts overrun: {dur:.1f}s for {text[:40]!r} "
-            f"(expected ~{expected:.1f}s) — retrying with stronger CFG"
-        )
-    attempts.sort(key=lambda t: t[0])
-    best = attempts[0]
-    print(
-        f"[daemon] tts overrun: all attempts ran long "
-        f"({[f'{d:.1f}s' for _, _, d in attempts]} for {text[:40]!r}, "
-        f"expected ~{expected:.1f}s) — using closest"
+
+    return _generate_with_duration_guard(
+        _attempt,
+        model.sr,
+        text,
+        lang,
+        attempts=3,
+        label="tts",
+        retry_hint="retrying with stronger CFG",
     )
-    return best[1]
 
 
 # ── Thermal gate ────────────────────────────────────────────
@@ -679,8 +814,7 @@ def _submit_ensure_model(conn, req):
             _ACTIVE += 1
         HANG.arm()
         try:
-            lang = str(req.get("language", "en"))
-            model = _ensure_thread_model(lang)
+            model = _ensure_thread_model(_engine_for_request(req))
             GATE.arm_grace()
             _send_response(conn, {"ok": True, "sr": int(model.sr), "device": _get_device(model)})
         except Exception as e:  # noqa: BLE001
@@ -710,10 +844,11 @@ def _submit_tts(conn, req):
             print(f"[daemon] tts: run_job started (thread={threading.get_ident()})")
             text = str(req.get("text", ""))
             lang = str(req.get("language", "en"))
+            engine = _engine_for_request(req)
             prompt_file = req.get("prompt_file") or None
-            temperature = float(req.get("temperature", 0.6))
-            cfg_weight = float(req.get("cfg_weight", 0.5))
-            exaggeration = float(req.get("exaggeration", 0.5))
+            temperature = float(req.get("temperature", CHATTERBOX_TEMPERATURE))
+            cfg_weight = float(req.get("cfg_weight", CHATTERBOX_CFG_WEIGHT))
+            exaggeration = float(req.get("exaggeration", CHATTERBOX_EXAGGERATION))
             params = req.get("params") or {}
             attempt = int(req.get("attempt", 0))
             output_path = Path(str(req["output_path"])).resolve()
@@ -725,24 +860,36 @@ def _submit_tts(conn, req):
                     raise RuntimeError("daemon shutting down")
                 time.sleep(5)
 
-            model = _ensure_thread_model(lang)
+            model = _ensure_thread_model(engine)
             t0 = time.time()
-            if lang == "yue":
-                wav = model.generate(text, prompt_file, params, attempt=attempt)
-            elif lang == "id":
-                wav = _generate_indonesian(model, text, prompt_file, temperature)
+            if engine == "voxcpm":
+                wav = model.generate(text, lang, params, attempt=attempt)
+            elif engine == "chatterbox_id":
+                wav = _generate_with_duration_guard(
+                    lambda idx: _generate_indonesian(
+                        model, text, prompt_file, temperature + idx * 0.05
+                    ),
+                    int(model.sr),
+                    text,
+                    lang,
+                    attempts=3,
+                    label="tts",
+                    retry_hint="retrying with higher temperature",
+                )
             else:
                 if prompt_file:
                     with _GenerationGuard():
                         model.prepare_conditionals(prompt_file)
-                wav = _generate_anchored(model, text, lang, temperature, cfg_weight, exaggeration)
+                wav = _generate_anchored(
+                    model, engine, text, lang, temperature, cfg_weight, exaggeration
+                )
 
             sr = int(model.sr)
             import soundfile as sf
 
             sf.write(str(output_path), wav.squeeze(0).cpu().numpy(), sr)
             duration = float(wav.shape[1] / sr)
-            print(f"[daemon] tts done ({lang}, {time.time() - t0:.1f}s)")
+            print(f"[daemon] tts done ({lang}, {engine}, {time.time() - t0:.1f}s)")
             _send_response(conn, {"ok": True, "duration": duration, "sr": sr})
         except Exception as e:  # noqa: BLE001 - report any failure to the client
             _send_response(conn, {"ok": False, "error": f"{type(e).__name__}: {e}"})
@@ -780,7 +927,7 @@ def _handle(conn, device_name):
             {
                 "ok": True,
                 "engine": "chatterbox",
-                "engines": ["chatterbox", "voxcpm"],
+                "engines": ["chatterbox", "chatterbox_id", "voxcpm"],
                 "device": device_name,
                 "max_jobs": MAX_JOBS,
                 "active": _ACTIVE,
@@ -925,7 +1072,7 @@ def main():
         f"idle grace: {GATE.idle_grace_secs:.0f}s, critical: {GATE.idle_critical_temp:.0f}°C, "
         f"idle timeout: {GATE.idle_timeout_secs:.0f}s, "
         f"hang kill: {HANG.hang_timeout_secs / 3600:.1f}h + {HANG.grace_secs:.0f}s grace, "
-        f"yue engine: VoxCPM2 ({VOXCPM_MODEL}))"
+        f"voxcpm engine: VoxCPM2 ({VOXCPM_MODEL}))"
     )
     log_system_temp("startup")
 

@@ -98,32 +98,60 @@ class TestRunPrewarm:
     def test_worker_calls_only_tts_for_audio_job(self, monkeypatch):
         tts_calls = []
         translate_calls = []
-        monkeypatch.setattr("daemon_prewarm.prewarm_tts", lambda lang: tts_calls.append(lang))
+        monkeypatch.setattr(
+            "daemon_prewarm.prewarm_tts",
+            lambda lang, engine=None: tts_calls.append((lang, engine)),
+        )
         monkeypatch.setattr("daemon_prewarm.prewarm_translate", lambda: translate_calls.append(1))
         _run_prewarm("_run_gen_audio", {"target_language": "zh"})
-        assert tts_calls == ["zh"]
+        assert tts_calls == [("zh", "chatterbox")]
         assert translate_calls == []
+
+    def test_worker_passes_explicit_engine(self, monkeypatch):
+        tts_calls = []
+        monkeypatch.setattr(
+            "daemon_prewarm.prewarm_tts",
+            lambda lang, engine=None: tts_calls.append((lang, engine)),
+        )
+        monkeypatch.setattr("daemon_prewarm.prewarm_translate", lambda: None)
+        _run_prewarm(
+            "_run_gen_audio",
+            {
+                "target_language": "en",
+                "audio_params": {"engine": "voxcpm"},
+            },
+        )
+        assert tts_calls == [("en", "voxcpm")]
 
     def test_worker_calls_both_for_full_pipeline(self, monkeypatch):
         tts_calls = []
         translate_calls = []
-        monkeypatch.setattr("daemon_prewarm.prewarm_tts", lambda lang: tts_calls.append(lang))
+        monkeypatch.setattr(
+            "daemon_prewarm.prewarm_tts",
+            lambda lang, engine=None: tts_calls.append((lang, engine)),
+        )
         monkeypatch.setattr("daemon_prewarm.prewarm_translate", lambda: translate_calls.append(1))
         _run_prewarm("_run_video_auto_job", {"target_language": "en"})
-        assert tts_calls == ["en"]
+        assert tts_calls == [("en", "chatterbox")]
         assert translate_calls == [1]
 
     def test_worker_defaults_language_to_en(self, monkeypatch):
         tts_calls = []
-        monkeypatch.setattr("daemon_prewarm.prewarm_tts", lambda lang: tts_calls.append(lang))
+        monkeypatch.setattr(
+            "daemon_prewarm.prewarm_tts",
+            lambda lang, engine=None: tts_calls.append((lang, engine)),
+        )
         monkeypatch.setattr("daemon_prewarm.prewarm_translate", lambda: None)
         _run_prewarm("_run_tts_job", {})
-        assert tts_calls == ["en"]
+        assert tts_calls == [("en", "chatterbox")]
 
     def test_worker_skips_translate_when_ocr_only(self, monkeypatch):
         tts_calls = []
         translate_calls = []
-        monkeypatch.setattr("daemon_prewarm.prewarm_tts", lambda lang: tts_calls.append(lang))
+        monkeypatch.setattr(
+            "daemon_prewarm.prewarm_tts",
+            lambda lang, engine=None: tts_calls.append((lang, engine)),
+        )
         monkeypatch.setattr("daemon_prewarm.prewarm_translate", lambda: translate_calls.append(1))
         _run_prewarm("_run_video_ocr_translate_only_job", {"ocr_only": "yes"})
         assert tts_calls == []

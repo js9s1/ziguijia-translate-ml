@@ -4,7 +4,11 @@ import json
 import os
 import uuid
 
-from config import AUDIO_TRACKS_DIR
+from config import (
+    AUDIO_TRACKS_DIR,
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+)
 from job_params import get_output_params
 from jobqueue import get_job_queue
 from log_utils import job_log
@@ -35,8 +39,8 @@ def process_srt_file(
     temperature: float,
     user_id: int = None,
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     srt_text = srt_file.read()
@@ -205,8 +209,8 @@ def process_audio_file(
     temperature: float,
     user_id: int = None,
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     validate_text_matches_target_language(content, target_language)

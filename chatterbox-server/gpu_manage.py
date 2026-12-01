@@ -9,7 +9,7 @@ import gc
 import os
 
 import torch
-from config import AUDIO_PROMPT_PATH, CHATTERBOX_T3_MODEL
+from config import AUDIO_PROMPT_PATH, CHATTERBOX_T3_MODEL, CHATTERBOX_TEMPERATURE
 
 # ── Model globals (exactly one may be non-None) ──────────────
 
@@ -121,7 +121,11 @@ def _load_indonesian_model():
 # ── Indonesian generation helper ────────────────────────────
 
 
-def _generate_indonesian(text: str, prompt_file: str | None = None, temperature: float = 0.6) -> torch.Tensor:
+def _generate_indonesian(
+    text: str,
+    prompt_file: str | None = None,
+    temperature: float = CHATTERBOX_TEMPERATURE,
+) -> torch.Tensor:
     """Generate Indonesian speech via the fine-tuned ChatterboxTTS model.
 
     Falls back to *AUDIO_PROMPT_PATH* (the same default voice as the

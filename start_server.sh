@@ -36,7 +36,7 @@ source "${HOME}/子归家/code_ml/rocm_env.sh"
 #    echo "Starting NingInferenceServer..."
 #    nohup ${HOME}/.pyenv/versions/3.11.14/bin/python3.11 ${HOME}/子归家/code/chatterbox-server/ning_inference_server.py \
 #        --port 18789 \
-#        --audio_prompt ${HOME}/子归家/assets/std_ning.wav \
+#        --audio_prompt ${HOME}/子归家/assets/ning_prompt.wav \
 #        --device cpu \
 #        > ${HOME}/logs/chatterbox-server/ning_server.log 2>&1 &
 #    sleep 5

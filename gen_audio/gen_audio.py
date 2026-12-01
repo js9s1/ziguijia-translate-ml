@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,15 +22,21 @@ import torch
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "chatterbox-server"))
 
-from config import ASSETS_DIR as CFG_ASSETS_DIR
-from config import AUDIO_PROMPT_PATH as CFG_AUDIO_PROMPT_PATH
-from config import GEN_AUDIO_DAEMON_SOCK
-from gpu_thermal import get_gpu_temp
-
 # Inline read_srt_text to avoid pulling in the full server import chain
 # (video_util → jobqueue → middleware → flask). gen_audio is a standalone
 # subprocess — it doesn't need the Flask server.
 import re as _re
+
+from config import ASSETS_DIR as CFG_ASSETS_DIR
+from config import AUDIO_PROMPT_PATH as CFG_AUDIO_PROMPT_PATH
+from config import (
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+    CHATTERBOX_TEMPERATURE,
+    GEN_AUDIO_DAEMON_SOCK,
+)
+
+from gpu_thermal import get_gpu_temp
 
 _TIMESTAMP_RE = _re.compile(r"(\d{2}:\d{2}:\d{2})[.,](\d{3})")
 
@@ -55,6 +62,20 @@ CHANGED_THRESHOLD = 0.05
 # Engine-specific audio parameters supplied by the server.  The daemon
 # decides which keys apply (Chatterbox vs VoxCPM2).
 AUDIO_PARAMS = {}
+
+
+def _cache_signature(clean_content, target_language):
+    """Fingerprint the content + engine + params for per-segment caching."""
+    payload = json.dumps(
+        {
+            "text": clean_content,
+            "language": target_language,
+            "audio": AUDIO_PARAMS,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 # Thermal protection — Strix Halo iGPU (gfx1151) can handle sustained load
 # but still benefits from thermal monitoring on fanless/compact systems.
@@ -133,10 +154,11 @@ def _save_cache(output_dir, cache):
         json.dump(cache, f, ensure_ascii=False, indent=2)
 
 
-def _check_cache(cache, seg_idx, clean_content, output_dir):
+def _check_cache(cache, seg_idx, clean_content, output_dir, signature=None):
     """In-memory cache lookup.  Returns (is_hit, wav_duration).
 
-    A hit requires the WAV file on disk *and* the content to match.
+    A hit requires the WAV file on disk, the content to match, and (when
+    provided) the engine/parameter signature to match.
 
     If a WAV exists but no cache entry (e.g. crash recovery), the WAV is
     reused and a cache entry is created on the fly.
@@ -155,6 +177,8 @@ def _check_cache(cache, seg_idx, clean_content, output_dir):
             return False, 0.0
         if seg_cache.get("content") != clean_content:
             return False, 0.0
+        if signature is not None and seg_cache.get("signature") != signature:
+            return False, 0.0
         if _cached_wav_is_silent(wav_path):
             print(f"  ↪ cache: seg {seg_idx} wav is silent — regenerating")
             return False, 0.0
@@ -166,16 +190,24 @@ def _check_cache(cache, seg_idx, clean_content, output_dir):
         return False, 0.0
     if _cached_wav_is_silent(wav_path):
         return False, 0.0
-    _set_cache(cache, seg_idx, clean_content, info.duration)
+    _set_cache(cache, seg_idx, clean_content, info.duration, signature=signature)
     _save_cache(output_dir, cache)
     return True, info.duration
 
 
-def _set_cache(cache, seg_idx, clean_content, wav_duration, fallback=False):
+def _set_cache(
+    cache,
+    seg_idx,
+    clean_content,
+    wav_duration,
+    fallback=False,
+    signature=None,
+):
     cache[str(seg_idx)] = {
         "content": clean_content,
         "duration": wav_duration,
         "fallback": fallback,
+        "signature": signature,
     }
 
 
@@ -228,6 +260,7 @@ def _migrate_cache(cache, new_subs, output_dir):
                 "content": clean_content,
                 "duration": dur,
                 "fallback": old_entry.get("fallback", False),
+                "signature": old_entry.get("signature"),
             }
         else:
             # No match — delete stale WAV so _check_cache won't orphan-recover it
@@ -598,7 +631,10 @@ class _DaemonTTSClient:
             return resp
 
     def ensure_model(self, lang: str) -> int:
-        resp = self._request_retry({"cmd": "ensure_model", "language": lang}, timeout=1800.0)
+        payload = {"cmd": "ensure_model", "language": lang}
+        if AUDIO_PARAMS.get("engine"):
+            payload["engine"] = AUDIO_PARAMS["engine"]
+        resp = self._request_retry(payload, timeout=1800.0)
         if not resp.get("ok"):
             raise _DaemonUnavailable(f"daemon ensure_model failed: {resp.get('error')}")
         print(f"  ✓ daemon model ready ({resp.get('device')}, sr={resp.get('sr')})")
@@ -628,6 +664,8 @@ class _DaemonTTSClient:
         }
         if AUDIO_PARAMS:
             payload["params"] = AUDIO_PARAMS
+            if AUDIO_PARAMS.get("engine"):
+                payload["engine"] = AUDIO_PARAMS["engine"]
         resp = self._request_retry(payload, timeout=1800.0)
         if not resp.get("ok"):
             raise RuntimeError(f"daemon tts failed: {resp.get('error')}")
@@ -643,8 +681,8 @@ def process_with_direct(
     output_dir,
     assets_dir=CFG_ASSETS_DIR,
     target_language="en",
-    cfg_weight=0.5,
-    exaggeration=0.5,
+    cfg_weight=CHATTERBOX_CFG_WEIGHT,
+    exaggeration=CHATTERBOX_EXAGGERATION,
     backend=None,
 ):
     """Process an SRT into audio via the TTS backend (gen_audio daemon client)."""
@@ -666,7 +704,13 @@ def process_with_direct(
         _, clean_content = extract_speaker(sub.content)
         if not clean_content.strip():
             continue
-        cached, _ = _check_cache(cache, i, clean_content, output_dir)
+        cached, _ = _check_cache(
+            cache,
+            i,
+            clean_content,
+            output_dir,
+            signature=_cache_signature(clean_content, target_language),
+        )
         if not cached:
             uncached_count += 1
 
@@ -697,7 +741,13 @@ def process_with_direct(
             if not clean_content.strip():
                 total_wav_duration = orig_duration
             else:
-                _, total_wav_duration = _check_cache(cache, i, clean_content, output_dir)
+                _, total_wav_duration = _check_cache(
+                    cache,
+                    i,
+                    clean_content,
+                    output_dir,
+                    signature=_cache_signature(clean_content, target_language),
+                )
 
             new_start = orig_start + accumulated_offset
 
@@ -793,7 +843,13 @@ def process_with_direct(
             print(f"  ↪ segment {i}: non-verbal ('{clean_content.strip()}') → silence ({orig_duration:.1f}s)")
             silence_wav = generate_silence(orig_duration, sample_rate)
             save_audio(seg_wav_path, silence_wav, sample_rate)
-            _set_cache(cache, i, clean_content, orig_duration)
+            _set_cache(
+                cache,
+                i,
+                clean_content,
+                orig_duration,
+                signature=_cache_signature(clean_content, target_language),
+            )
             _save_cache(output_dir, cache)
             adjusted_subs.append(
                 srt.Subtitle(
@@ -813,7 +869,13 @@ def process_with_direct(
             continue
 
         # ── Check per-segment cache ──
-        cached, cached_duration = _check_cache(cache, i, clean_content, output_dir)
+        cached, cached_duration = _check_cache(
+            cache,
+            i,
+            clean_content,
+            output_dir,
+            signature=_cache_signature(clean_content, target_language),
+        )
 
         if cached:
             print(f"  ↪ segment {i} cached (duration: {cached_duration:.2f}s), skipping generation")
@@ -916,7 +978,14 @@ def process_with_direct(
             # Update in-memory cache and persist immediately.
             # Fallback silence is recorded but flagged so the next run
             # retries TTS instead of reusing the silent WAV.
-            _set_cache(cache, i, clean_content, total_wav_duration, fallback=seg_failed)
+            _set_cache(
+                cache,
+                i,
+                clean_content,
+                total_wav_duration,
+                fallback=seg_failed,
+                signature=_cache_signature(clean_content, target_language),
+            )
             if seg_failed:
                 print("     (fallback silence not reused — TTS will be retried on the next run)")
             _save_cache(output_dir, cache)
@@ -981,8 +1050,8 @@ def process_text(
     output_dir,
     assets_dir=CFG_ASSETS_DIR,
     target_language="en",
-    cfg_weight=0.5,
-    exaggeration=0.5,
+    cfg_weight=CHATTERBOX_CFG_WEIGHT,
+    exaggeration=CHATTERBOX_EXAGGERATION,
     backend=None,
 ):
     """Generate audio from plain text — no SRT input, no SRT output.
@@ -1080,12 +1149,27 @@ def main():
         default=CFG_ASSETS_DIR,
         help="Directory containing {speaker}_voice.wav files for speaker-specific prompts",
     )
-    parser.add_argument("--temperature", type=float, default=0.8, help="Temperature for audio generation")
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=CHATTERBOX_TEMPERATURE,
+        help="Temperature for audio generation",
+    )
     parser.add_argument(
         "--target_language", type=str, default="en", help="Target language code (e.g. en, zh, ja, etc.)"
     )
-    parser.add_argument("--cfg_weight", type=float, default=0.5, help="CFG weight for generation")
-    parser.add_argument("--exaggeration", type=float, default=0.5, help="Exaggeration level for voice characteristics")
+    parser.add_argument(
+        "--cfg_weight",
+        type=float,
+        default=CHATTERBOX_CFG_WEIGHT,
+        help="CFG weight for generation",
+    )
+    parser.add_argument(
+        "--exaggeration",
+        type=float,
+        default=CHATTERBOX_EXAGGERATION,
+        help="Exaggeration level for voice characteristics",
+    )
     parser.add_argument("--output_dir", default="./output", help="Output directory")
     parser.add_argument(
         "--audio_params",

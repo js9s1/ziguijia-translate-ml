@@ -5,7 +5,15 @@ import os
 import subprocess
 import uuid
 
-from config import AUDIO_TRACKS_DIR, AUDIO_PROMPT_PATH, GEN_AUDIO_PYTHON, PROJECT_ROOT
+from config import (
+    AUDIO_PROMPT_PATH,
+    AUDIO_TRACKS_DIR,
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+    CHATTERBOX_TEMPERATURE,
+    GEN_AUDIO_PYTHON,
+    PROJECT_ROOT,
+)
 from job_params import get_output_params
 from jobqueue import get_job_queue
 from log_utils import job_log
@@ -55,10 +63,10 @@ def process_tts(
     text: str,
     filename: str,
     user_id: int = None,
-    temperature: float = 0.8,
+    temperature: float = CHATTERBOX_TEMPERATURE,
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     validate_text_matches_target_language(text, target_language)

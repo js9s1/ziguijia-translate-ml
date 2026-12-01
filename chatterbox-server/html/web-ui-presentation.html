@@ -500,10 +500,10 @@
                             <div style="display:flex;gap:8px;align-items:center;">
                                 <span style="font-size:13px;color:#888;">温度：</span>
                                 <div class="slider-mock" style="flex:1;max-width:200px;">
-                                    <div class="fill" style="width:50%;"></div>
+                                    <div class="fill" style="width:10%;"></div>
                                     <div class="thumb"></div>
                                 </div>
-                                <span style="font-size:13px;color:var(--primary-color);">0.8</span>
+                                <span style="font-size:13px;color:var(--primary-color);">0.3</span>
                             </div>
                             <div class="highlight-box" style="margin-top:8px;padding:12px;border-left-color:var(--secondary-color);background:linear-gradient(135deg,rgba(0,168,204,0.1),rgba(0,168,204,0.1));">
                                 <strong>提示：</strong> 文字输入 ≤ 500 字符，调用 Chatterbox Multilingual TTS 生成 WAV（支持 23 种语言）；长文本按约 120 字自动分段合成，处理中实时显示进度
@@ -545,10 +545,10 @@
                     <div class="card" style="margin-bottom:16px;">
                         <div class="card-title">🌡️ 温度 (Temperature)</div>
                         <div class="card-content">
-                            <strong>范围：</strong> 0.5 – 1.5 &nbsp;|&nbsp; <strong>默认：</strong> 0.8<br><br>
+                            <strong>范围：</strong> 0.2 – 1.2 &nbsp;|&nbsp; <strong>默认：</strong> 0.3<br><br>
                             控制生成语音的随机性和多样性。<br>
-                            <strong>较低值</strong>（0.5–0.7）→ 稳定、一致性高，适合正式内容<br>
-                            <strong>较高值</strong>（0.8–1.5）→ 更富变化，适合创意内容<br><br>
+                            <strong>较低值</strong>（0.2–0.4）→ 稳定、一致性高，适合正式内容<br>
+                            <strong>较高值</strong>（0.6–1.2）→ 更富变化，适合创意内容<br><br>
                             <em>提示：</em> 温度越高，同一段文字每次生成的语音越不同。
                         </div>
                     </div>
@@ -566,7 +566,7 @@
                     <div class="card" style="margin-bottom:16px;">
                         <div class="card-title">⚖️ CFG 权重 (Classifier-Free Guidance)</div>
                         <div class="card-content">
-                            <strong>范围：</strong> 0.0 – 1.5 &nbsp;|&nbsp; <strong>默认：</strong> 0.5<br><br>
+                            <strong>范围：</strong> 0.0 – 1.5 &nbsp;|&nbsp; <strong>默认：</strong> 0.25<br><br>
                             控制模型对输入条件的遵循程度。<br>
                             <strong>较低值</strong>（0.0–0.3）→ 更多自由发挥，语音更自然<br>
                             <strong>较高值</strong>（0.6–1.5）→ 更严格遵循提示，发音更清晰<br><br>
@@ -576,7 +576,7 @@
                     <div class="card" style="margin-bottom:16px;">
                         <div class="card-title">🎭 夸张度 (Exaggeration)</div>
                         <div class="card-content">
-                            <strong>范围：</strong> 0.0 – 1.0 &nbsp;|&nbsp; <strong>默认：</strong> 0.5<br><br>
+                            <strong>范围：</strong> 0.0 – 1.0 &nbsp;|&nbsp; <strong>默认：</strong> 0.3<br><br>
                             控制语音的情感表现力和语调起伏。<br>
                             <strong>较低值</strong>（0.0–0.3）→ 平淡、中性，适合新闻或说明<br>
                             <strong>较高值</strong>（0.6–1.0）→ 富有情感和韵律，适合故事或演讲<br><br>

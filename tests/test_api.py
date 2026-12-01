@@ -34,8 +34,33 @@ class TestLanguagesEndpoint:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["engine"] == "voxcpm"
+        assert data["default_engine"] == "voxcpm"
+        assert [engine["id"] for engine in data["engines"]] == ["voxcpm"]
         keys = {field["key"] for field in data["fields"]}
-        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase", "hifi_clone"}
+        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase"}
+
+    def test_param_schema_offers_engine_choice(self, client):
+        resp = client.get("/api/param-schema?pipeline=tts&language=en")
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["engine"] == "chatterbox"
+        assert data["default_engine"] == "chatterbox"
+        assert [engine["id"] for engine in data["engines"]] == [
+            "chatterbox",
+            "voxcpm",
+        ]
+
+    def test_param_schema_for_explicit_engine(self, client):
+        resp = client.get("/api/param-schema?pipeline=tts&language=en&engine=voxcpm")
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["engine"] == "voxcpm"
+        keys = {field["key"] for field in data["fields"]}
+        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase"}
+
+    def test_param_schema_rejects_unsupported_engine(self, client):
+        resp = client.get("/api/param-schema?pipeline=tts&language=yue&engine=chatterbox")
+        assert resp.status_code == 400
 
 
 class TestStaticPages:
@@ -144,6 +169,38 @@ class TestTtsProcess:
         assert audio_params["engine"] == "voxcpm"
         assert audio_params["cfg_value"] == 2.5
         assert audio_params["inference_timesteps"] == 12
+
+    def test_explicit_engine_passthrough(self, auth_client, _stub_tts):
+        client, _ = auth_client
+        resp = client.post(
+            "/tts/process",
+            data={
+                "text": "hello world",
+                "target_language": "en",
+                "audio_params": '{"engine": "voxcpm", "cfg_value": 2.2}',
+                "csrf_token": "test-csrf-token",
+            },
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp.status_code == 200
+        audio_params = _stub_tts["params"]["audio_params"]
+        assert audio_params["engine"] == "voxcpm"
+        assert audio_params["cfg_value"] == 2.2
+
+    def test_unsupported_engine_rejected(self, auth_client, _stub_tts):
+        client, _ = auth_client
+        resp = client.post(
+            "/tts/process",
+            data={
+                "text": "今晚打邊爐好唔好啊？",
+                "target_language": "yue",
+                "audio_params": '{"engine": "chatterbox"}',
+                "csrf_token": "test-csrf-token",
+            },
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        assert resp.status_code == 400
+        assert "not supported" in resp.get_json()["error"]
 
     def test_nested_job_params_passthrough(self, auth_client, _stub_tts):
         client, _ = auth_client

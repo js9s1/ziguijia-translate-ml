@@ -4,7 +4,13 @@ import os
 import shutil
 import uuid
 
-from config import MARKER_INTRO, MARKER_OUTRO, VIDEO_DIR
+from config import (
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
+    MARKER_INTRO,
+    MARKER_OUTRO,
+    VIDEO_DIR,
+)
 from job_params import get_video_params
 from jobqueue import get_job_queue
 from log_utils import job_log, job_log_lines
@@ -102,8 +108,8 @@ def process_video_ning(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
     cached_path: str | None = None,
 ) -> dict:
@@ -170,8 +176,8 @@ def process_video_ning_ocr(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
     cached_path: str | None = None,
 ) -> dict:
@@ -238,8 +244,8 @@ def process_video_ning_ocr_translate_only(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
     cached_path: str | None = None,
     ocr_only: str = "yes",
@@ -417,8 +423,8 @@ def process_video_ning_auto(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
     cached_path: str | None = None,
 ) -> dict:

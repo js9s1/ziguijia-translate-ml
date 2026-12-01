@@ -5,22 +5,22 @@ if [ $# -lt 4 ]; then
     echo "  number           - Video number or ID"
     echo "  srt_file         - Path to SRT file"
     echo "  output_dir       - Output directory path"
-    echo "  temperature      - Temperature for audio generation (default: 0.6)"
+    echo "  temperature      - Temperature for audio generation (default: 0.3)"
     echo "  blur_chinese     - Blur Chinese subtitles (yes/no, default: yes)"
     echo "  target_language  - Target language code (default: en)"
-    echo "  cfg_weight       - CFG weight (default: 0.5)"
-    echo "  exaggeration     - Exaggeration level (default: 0.5)"
+    echo "  cfg_weight       - CFG weight (default: 0.25)"
+    echo "  exaggeration     - Exaggeration level (default: 0.3)"
     exit 1
 fi
 
 NUMBER=$1
 SRT_FILE="$2"
 OUTPUT_DIR="$3"
-TEMPERATURE=${4:-0.6}
+TEMPERATURE=${4:-0.3}
 BLUR_CHINESE=${5:-yes}
 TARGET_LANGUAGE=${6:-en}
-CFG_WEIGHT=${7:-0.5}
-EXAGGERATION=${8:-0.5}
+CFG_WEIGHT=${7:-0.25}
+EXAGGERATION=${8:-0.3}
 AUDIO_DIR="$OUTPUT_DIR/audio"
 echo "Number: $NUMBER"
 echo "SRT File: $SRT_FILE"
@@ -36,7 +36,7 @@ SERVER_DIR="$BASE_DIR/chatterbox-server"
 source "${BASE_DIR}/rocm_env.sh"
 mkdir -p "$OUTPUT_DIR" "$AUDIO_DIR"
 echo "Step 1: Generating audio from SRT..."
-PYTHONUNBUFFERED=1 ${HOME}/.pyenv/versions/3.11.14/bin/python3.11 ${HOME}/子归家/code_ml/gen_audio/gen_audio.py "$SRT_FILE" --audio_prompt ${HOME}/子归家/assets/std_ning.wav --output_dir "$AUDIO_DIR" --output_srt output_adjusted.srt --output_wav output.wav --changed_json changed_segments.json --temperature "$TEMPERATURE" --target_language "$TARGET_LANGUAGE" --cfg_weight "$CFG_WEIGHT" --exaggeration "$EXAGGERATION"
+PYTHONUNBUFFERED=1 ${HOME}/.pyenv/versions/3.11.14/bin/python3.11 ${HOME}/子归家/code_ml/gen_audio/gen_audio.py "$SRT_FILE" --audio_prompt ${HOME}/子归家/assets/ning_prompt.wav --output_dir "$AUDIO_DIR" --output_srt output_adjusted.srt --output_wav output.wav --changed_json changed_segments.json --temperature "$TEMPERATURE" --target_language "$TARGET_LANGUAGE" --cfg_weight "$CFG_WEIGHT" --exaggeration "$EXAGGERATION"
 if [ $? -ne 0 ]; then echo "Error: gen_audio.py failed"; exit 1; fi
 echo "Step 2: Downloading video..."
 /usr/bin/python3 "${BASE_DIR}/pre-process/download_orig.py" "$NUMBER" "$OUTPUT_DIR" --codec "${CODEC:-mp4}"

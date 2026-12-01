@@ -5,6 +5,8 @@ import os
 import uuid
 
 from config import (
+    CHATTERBOX_CFG_WEIGHT,
+    CHATTERBOX_EXAGGERATION,
     MARKER_INTRO,
     MARKER_OUTRO,
     VIDEO_DIR,
@@ -75,8 +77,8 @@ def process_video_custom(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     srt_text = srt_file.read()
@@ -177,8 +179,8 @@ def process_video_auto(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     access_code = str(uuid.uuid4())[:8].upper()
@@ -231,8 +233,8 @@ def process_video_ocr(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
 ) -> dict:
     access_code = str(uuid.uuid4())[:8].upper()
@@ -290,8 +292,8 @@ def process_video_ocr_translate_only(
     user_id: int = None,
     blur: str = "yes",
     target_language: str = "en",
-    cfg_weight: float = 0.5,
-    exaggeration: float = 0.5,
+    cfg_weight: float = CHATTERBOX_CFG_WEIGHT,
+    exaggeration: float = CHATTERBOX_EXAGGERATION,
     audio_params: dict | None = None,
     ocr_only: str = "yes",
 ) -> dict:

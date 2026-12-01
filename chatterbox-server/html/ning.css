@@ -100,6 +100,19 @@ form {
     background: var(--color-bg-white);
     color: var(--color-text-dark);
 }
+.form-row .audio-engine-select {
+    flex: 1;
+    min-width: 180px;
+    max-width: 300px;
+    margin-bottom: 0;
+    padding: 8px 10px;
+    font-size: 1em;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-white);
+    color: var(--color-text-dark);
+    box-sizing: border-box;
+}
 .form-row .slider-hint {
     color: var(--color-text-hint);
     font-size: 0.85em;

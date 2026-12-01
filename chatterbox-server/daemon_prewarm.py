@@ -32,7 +32,7 @@ import subprocess
 import threading
 import time
 
-from job_params import get_video_params
+from job_params import get_job_params, get_video_params
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ def _ensure_daemon(sock_path: str, python: str, script: str, log_name: str) -> b
     return _start_daemon(sock_path, python, script, log_name)
 
 
-def prewarm_tts(language: str):
+def prewarm_tts(language: str, engine: str | None = None):
     """Start the gen_audio daemon if needed and load the TTS model."""
     from config import (
         GEN_AUDIO_DAEMON_SCRIPT,
@@ -119,10 +119,13 @@ def prewarm_tts(language: str):
     if not _ensure_daemon(GEN_AUDIO_DAEMON_SOCK, GEN_AUDIO_PYTHON, GEN_AUDIO_DAEMON_SCRIPT, "gen_audio_daemon.log"):
         return
     lang = str(language or "en")
+    payload = {"cmd": "ensure_model", "language": lang}
+    if engine:
+        payload["engine"] = engine
     try:
         resp = _request(
             GEN_AUDIO_DAEMON_SOCK,
-            {"cmd": "ensure_model", "language": lang},
+            payload,
             timeout=1800.0,
         )
         if resp.get("ok"):
@@ -195,7 +198,11 @@ def _run_prewarm(run_func_name: str, job_data: dict):
     language = job_data.get("target_language") or "en"
     needs_tts, needs_translate = prewarm_choices(run_func_name, job_data)
     if needs_tts:
-        prewarm_tts(language)
+        try:
+            engine = get_job_params(job_data).get("audio", {}).get("engine")
+        except (TypeError, ValueError):
+            engine = None
+        prewarm_tts(language, engine)
     if needs_translate:
         prewarm_translate()
 

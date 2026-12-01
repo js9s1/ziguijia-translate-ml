@@ -36,17 +36,23 @@ ASSETS_DIR = os.environ.get(
 )
 
 # ── File paths ───────────────────────────────────────────────
-AUDIO_PROMPT_PATH = os.environ.get(
-    "AUDIO_PROMPT_PATH",
-    os.path.join(ASSETS_DIR, "std_ning.wav"),
-)
+DEFAULT_AUDIO_PROMPT_PATH = os.path.join(ASSETS_DIR, "ning_prompt.wav")
+AUDIO_PROMPT_PATH = os.environ.get("AUDIO_PROMPT_PATH", DEFAULT_AUDIO_PROMPT_PATH)
+
+# ── TTS audio defaults (single source of truth) ──────────────
+# Every server module, subprocess signature, schema, and UI fallback uses
+# these values.  Override with env vars only when intentionally changing the
+# product default.
+CHATTERBOX_TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.3"))
+CHATTERBOX_CFG_WEIGHT = float(os.environ.get("CHATTERBOX_CFG_WEIGHT", "0.25"))
+CHATTERBOX_EXAGGERATION = float(os.environ.get("CHATTERBOX_EXAGGERATION", "0.3"))
 # Chatterbox multilingual T3 checkpoint: "v3" (current) or "v2" (legacy).
 # V3 requires chatterbox-tts from upstream git; PyPI 0.1.7 has no V3 support.
 CHATTERBOX_T3_MODEL = os.environ.get("CHATTERBOX_T3_MODEL", "v3")
 
-# ── VoxCPM2 (Cantonese / yue only) ───────────────────────────
-# The 2B model is a separate engine used only when target_language == "yue".
-# It is shared across daemon worker threads (one model instance, serialized
+# ── VoxCPM2 (multilingual) ───────────────────────────────────
+# The 2B model is available for every language exposed by the UI.  It is
+# shared across daemon worker threads (one model instance, serialized
 # generation) because two 2B instances would exhaust this host's RAM.
 VOXCPM_MODEL = os.environ.get("VOXCPM_MODEL", "openbmb/VoxCPM2")
 # 2.0 is what VoxCPM2's own examples use: it keeps the cloned timbre without
@@ -61,27 +67,16 @@ VOXCPM_OPTIMIZE = os.environ.get("VOXCPM_OPTIMIZE", "0").lower() in ("1", "true"
 # Continuation cloning on 1-2 s subtitle cues is where VoxCPM2 runs away, so
 # retry the (at most 3) bad cases instead of emitting a 30 s segment.
 VOXCPM_RETRY_BADCASE = os.environ.get("VOXCPM_RETRY_BADCASE", "1").lower() in ("1", "true", "yes")
-# Audio-to-text ratio that counts as a bad case.  The library default (6.0)
-# only fires at ~38 s for a 10-character cue; 2.0 still allows expressive
-# delivery but catches repetition loops while they are still short.
+# Audio-to-text ratio that counts as a bad case.  The 2.0 setting is tuned for
+# CJK tokenization (short cues, where repetition loops are common).  Latin and
+# other scripts tokenize differently (a normal English sentence scores ~6), so
+# use a much looser cap there; 2.0/6.0 flagged every English sentence.
 VOXCPM_RETRY_RATIO = float(os.environ.get("VOXCPM_RETRY_RATIO", "2.0"))
-# Hi-fi ("ultimate") cloning: prime the model with the reference clip *and*
-# its verbatim transcript so it continues the speaker instead of only
-# borrowing their timbre.  Falls back to reference-only cloning when no
-# transcript is available.
-VOXCPM_HIFI_CLONE = os.environ.get("VOXCPM_HIFI_CLONE", "1").lower() in ("1", "true", "yes")
-# Short (5-10 s), clean, single-clause clip of the same speaker.  The default
-# is a 5.6 s cut of std_ning.wav (35.62-41.22 s) paired with
-# ning_prompt.txt next to it.  Jobs that pass the long std_ning.wav default
-# explicitly are upgraded to this clip, otherwise hi-fi cloning would have no
-# transcript to work with.
-VOXCPM_PROMPT_WAV = os.environ.get(
-    "VOXCPM_PROMPT_WAV",
-    os.path.join(ASSETS_DIR, "ning_prompt.wav"),
-)
-# Optional inline transcript for VOXCPM_PROMPT_WAV.  Leave empty to read the
-# <prompt>.txt sidecar, which is what speaker-specific *_voice.wav files use.
-VOXCPM_PROMPT_TEXT = os.environ.get("VOXCPM_PROMPT_TEXT", "")
+VOXCPM_RETRY_RATIO_NON_CJK = float(os.environ.get("VOXCPM_RETRY_RATIO_NON_CJK", "20.0"))
+# VoxCPM2 always runs in hi-fi ("ultimate") clone mode with this reference
+# clip.  The matching transcript is per-language: ning_prompt.<lang>.txt next
+# to the WAV (ning_prompt.txt is the source Cantonese transcript).
+VOXCPM_PROMPT_WAV = os.environ.get("VOXCPM_PROMPT_WAV", DEFAULT_AUDIO_PROMPT_PATH)
 GEN_AUDIO_SCRIPT = os.environ.get(
     "GEN_AUDIO_SCRIPT",
     os.path.join(PROJECT_ROOT, "gen_audio", "gen_audio.py"),

@@ -8,7 +8,9 @@ from job_params import (
     normalize_audio_params,
     normalize_job_params,
     resolve_audio_engine,
+    supported_audio_engines,
 )
+from language_utils import LANG_MAP
 
 
 class TestResolveAudioEngine:
@@ -23,19 +25,65 @@ class TestResolveAudioEngine:
         assert resolve_audio_engine("en") == "chatterbox"
         assert resolve_audio_engine("zh") == "chatterbox"
 
+    def test_voxcpm_only_languages(self):
+        assert resolve_audio_engine("vi") == "voxcpm"
+        assert resolve_audio_engine("th") == "voxcpm"
+
+    def test_explicit_engine_is_honoured_when_supported(self):
+        assert resolve_audio_engine("en", "voxcpm") == "voxcpm"
+        assert resolve_audio_engine("zh", "voxcpm") == "voxcpm"
+
+    def test_unsupported_engine_is_rejected(self):
+        try:
+            resolve_audio_engine("yue", "chatterbox")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Chatterbox does not support yue")
+
+    def test_every_ui_language_has_an_engine(self):
+        for code in LANG_MAP:
+            engines = supported_audio_engines(code)
+            assert "voxcpm" in engines, code
+            assert engines[0] == resolve_audio_engine(code), code
+
 
 class TestAudioParamSchema:
     def test_cantonese_schema(self):
         schema = get_audio_param_schema("tts", "yue")
         assert schema["engine"] == "voxcpm"
+        assert schema["default_engine"] == "voxcpm"
+        assert [engine["id"] for engine in schema["engines"]] == ["voxcpm"]
         keys = {field["key"] for field in schema["fields"]}
-        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase", "hifi_clone"}
+        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase"}
 
-    def test_english_schema(self):
+    def test_english_schema_offers_both_engines(self):
         schema = get_audio_param_schema("srt", "en")
         assert schema["engine"] == "chatterbox"
+        assert schema["default_engine"] == "chatterbox"
+        assert [engine["id"] for engine in schema["engines"]] == [
+            "chatterbox",
+            "voxcpm",
+        ]
+        fields = {field["key"]: field for field in schema["fields"]}
+        assert set(fields) == {"temperature", "cfg_weight", "exaggeration"}
+        assert fields["temperature"]["default"] == 0.3
+        assert fields["cfg_weight"]["default"] == 0.25
+        assert fields["exaggeration"]["default"] == 0.3
+
+    def test_explicit_voxcpm_schema(self):
+        schema = get_audio_param_schema("srt", "en", "voxcpm")
+        assert schema["engine"] == "voxcpm"
         keys = {field["key"] for field in schema["fields"]}
-        assert keys == {"temperature", "cfg_weight", "exaggeration"}
+        assert keys == {"cfg_value", "inference_timesteps", "seed", "retry_badcase"}
+
+    def test_indonesian_schema_offers_both_engines(self):
+        schema = get_audio_param_schema("tts", "id")
+        assert schema["engine"] == "chatterbox_id"
+        assert [engine["id"] for engine in schema["engines"]] == [
+            "chatterbox_id",
+            "voxcpm",
+        ]
 
     def test_unknown_pipeline_rejected(self):
         try:
@@ -45,17 +93,41 @@ class TestAudioParamSchema:
         else:
             raise AssertionError("unknown pipeline should be rejected")
 
+    def test_unsupported_engine_rejected(self):
+        try:
+            get_audio_param_schema("tts", "yue", "chatterbox")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported engine should be rejected")
+
 
 class TestNormalizeAudioParams:
     def test_engine_is_derived_from_language(self):
         params = normalize_audio_params(
-            '{"engine": "chatterbox", "cfg_value": 2.5, "inference_timesteps": 12}',
+            '{"cfg_value": 2.5, "inference_timesteps": 12}',
             "yue",
         )
         assert params["engine"] == "voxcpm"
         assert params["cfg_value"] == 2.5
         assert params["inference_timesteps"] == 12
         assert params["seed"] == 42
+
+    def test_explicit_engine_override(self):
+        params = normalize_audio_params(
+            '{"engine": "voxcpm", "cfg_value": 2.5}',
+            "en",
+        )
+        assert params["engine"] == "voxcpm"
+        assert params["cfg_value"] == 2.5
+
+    def test_unsupported_engine_override_rejected(self):
+        try:
+            normalize_audio_params('{"engine": "chatterbox"}', "yue")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported engine should be rejected")
 
     def test_values_are_clamped(self):
         params = normalize_audio_params(
@@ -65,10 +137,9 @@ class TestNormalizeAudioParams:
         assert params["cfg_value"] == 3.0
         assert params["inference_timesteps"] == 5
 
-    def test_hifi_clone_passthrough(self):
+    def test_hifi_flag_is_not_exposed(self):
         params = normalize_audio_params('{"hifi_clone": false}', "yue")
-        assert params["hifi_clone"] is False
-        assert normalize_audio_params(None, "yue")["hifi_clone"] is True
+        assert "hifi_clone" not in params
 
     def test_legacy_flat_fallback(self):
         params = normalize_audio_params(

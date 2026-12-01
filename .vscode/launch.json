@@ -10,8 +10,8 @@
             "console": "integratedTerminal", 
             "args": [
                 "/home/js9s/子归家/audio_tracks/648B1FEE/51578忠平大姐修改后的.srt", 
-            "--audio_prompt","/home/js9s/子归家/assets/std_ning.wav", 
-            "--temperature", "0.6" ,
+            "--audio_prompt","/home/ziguijia/子归家/assets/ning_prompt.wav",
+            "--temperature", "0.3" ,
             "--output_dir", "/home/js9s/子归家/audio_tracks/648B1FEE",
             "--output_srt","output_adjusted.srt",
             "--output_wav", "output.wav",

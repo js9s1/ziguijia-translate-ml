@@ -247,30 +247,73 @@ function collectAudioParams() {
     return syncAudioParams();
 }
 
-function _fallbackAudioSchema(language) {
-    var code = String(language || '').toLowerCase();
-    var cantonese = code === 'yue' || code === 'zh-hk' || code === 'zh-yue' || code === 'cantonese';
-    if (cantonese) {
-        return {
-            engine: 'voxcpm',
-            engine_label: 'VoxCPM2',
-            fields: [
-                { key: 'cfg_value', label: 'CFG / 引导强度', type: 'float', min: 1.0, max: 3.0, step: 0.05, default: 2.0, help: 'VoxCPM2 CFG guidance；2.0 音色最稳，>2.5 易重复' },
-                { key: 'inference_timesteps', label: '推理步数', type: 'int', min: 5, max: 30, step: 1, default: 10, help: '10 是质量/速度拐点；16+ 只提升细节' },
-                { key: 'seed', label: '随机种子', type: 'int', min: -1, max: 2147483647, step: 1, default: 42, help: '-1 表示每次随机' },
-                { key: 'retry_badcase', label: 'Badcase 重试', type: 'bool', default: true, help: '音频明显过长时换种子重试（最多 3 次）' },
-                { key: 'hifi_clone', label: 'Hi-fi 克隆', type: 'bool', default: true, help: '用参考片段+文稿复刻语气；关闭则仅克隆音色' },
-            ],
-        };
+var _FB_CHATTERBOX_LANGS = {
+    ar: 1, da: 1, de: 1, el: 1, en: 1, es: 1, fi: 1, fr: 1, he: 1, hi: 1,
+    it: 1, ja: 1, ko: 1, ms: 1, nl: 1, no: 1, pl: 1, pt: 1, ru: 1, sv: 1,
+    sw: 1, tr: 1, zh: 1,
+};
+var _FB_VOXCPM_ONLY = { yue: 1, vi: 1, th: 1 };
+
+// Single JS fallback copy; the server schema is authoritative.
+var _FB_AUDIO_DEFAULTS = {
+    temperature: 0.3,
+    cfg_weight: 0.25,
+    exaggeration: 0.3,
+};
+
+function _fbEngineOptions(language) {
+    var code = String(language || '').toLowerCase().replace(/_/g, '-');
+    if (code === 'zh-hk' || code === 'zh-yue' || code === 'cantonese') code = 'yue';
+    if (code === 'id') {
+        return [
+            { id: 'chatterbox_id', label: 'Chatterbox (Indonesian)' },
+            { id: 'voxcpm', label: 'VoxCPM2' },
+        ];
     }
+    if (_FB_CHATTERBOX_LANGS[code]) {
+        return [
+            { id: 'chatterbox', label: 'Chatterbox' },
+            { id: 'voxcpm', label: 'VoxCPM2' },
+        ];
+    }
+    if (_FB_VOXCPM_ONLY[code]) {
+        return [{ id: 'voxcpm', label: 'VoxCPM2' }];
+    }
+    return [{ id: 'chatterbox', label: 'Chatterbox' }];
+}
+
+function _fallbackAudioSchema(language, requestedEngine) {
+    var engines = _fbEngineOptions(language);
+    var engine = requestedEngine || engines[0].id;
+    if (!engines.some(function(e) { return e.id === engine; })) {
+        engine = engines[0].id;
+    }
+    var fields;
+    if (engine === 'voxcpm') {
+        fields = [
+            { key: 'cfg_value', label: 'CFG / 引导强度', type: 'float', min: 1.0, max: 3.0, step: 0.05, default: 2.0, help: 'VoxCPM2 CFG guidance；2.0 音色最稳，>2.5 易重复' },
+            { key: 'inference_timesteps', label: '推理步数', type: 'int', min: 5, max: 30, step: 1, default: 10, help: '10 是质量/速度拐点；16+ 只提升细节' },
+            { key: 'seed', label: '随机种子', type: 'int', min: -1, max: 2147483647, step: 1, default: 42, help: '-1 表示每次随机' },
+            { key: 'retry_badcase', label: 'Badcase 重试', type: 'bool', default: true, help: '音频明显过长时换种子重试（最多 3 次）' },
+        ];
+    } else if (engine === 'chatterbox_id') {
+        fields = [
+            { key: 'temperature', label: '温度', type: 'float', min: 0.2, max: 1.2, step: 0.01, default: _FB_AUDIO_DEFAULTS.temperature, help: '越高输出越随机，越低越稳定' },
+        ];
+    } else {
+        fields = [
+            { key: 'temperature', label: '温度', type: 'float', min: 0.2, max: 1.2, step: 0.01, default: _FB_AUDIO_DEFAULTS.temperature, help: '越高输出越随机，越低越稳定' },
+            { key: 'cfg_weight', label: 'CFG 权重', type: 'float', min: 0.0, max: 1.5, step: 0.01, default: _FB_AUDIO_DEFAULTS.cfg_weight, help: '控制生成音频与提示的契合度' },
+            { key: 'exaggeration', label: '口音夸张度', type: 'float', min: 0.0, max: 1.0, step: 0.01, default: _FB_AUDIO_DEFAULTS.exaggeration, help: '口音/语气的夸张程度' },
+        ];
+    }
+    var selected = engines.filter(function(e) { return e.id === engine; })[0];
     return {
-        engine: 'chatterbox',
-        engine_label: 'Chatterbox',
-        fields: [
-            { key: 'temperature', label: '温度', type: 'float', min: 0.2, max: 1.2, step: 0.01, default: 0.6, help: '越高输出越随机，越低越稳定' },
-            { key: 'cfg_weight', label: 'CFG 权重', type: 'float', min: 0.0, max: 1.5, step: 0.01, default: 0.25, help: '控制生成音频与提示的契合度' },
-            { key: 'exaggeration', label: '口音夸张度', type: 'float', min: 0.0, max: 1.0, step: 0.01, default: 0.3, help: '口音/语气的夸张程度' },
-        ],
+        engine: engine,
+        engine_label: selected.label,
+        default_engine: engines[0].id,
+        engines: engines,
+        fields: fields,
     };
 }
 
@@ -288,8 +331,36 @@ function _renderAudioParams(schema) {
     fieldset.style.cssText = 'border:1px solid var(--color-border,#555);border-radius:8px;padding:12px 16px 4px 16px;margin:0;width:100%;box-sizing:border-box;';
     var legend = document.createElement('legend');
     legend.style.cssText = 'color:var(--color-text-medium,#aaa);font-weight:bold;font-size:0.9em;padding:0 6px;';
-    legend.textContent = '音频模型参数 · ' + (schema.engine_label || schema.engine || '');
+    legend.textContent = '音频模型参数';
     fieldset.appendChild(legend);
+
+    var engineOptions = schema.engines || [];
+    if (engineOptions.length > 1) {
+        var engineRow = document.createElement('div');
+        engineRow.className = 'form-row';
+        var engineHtml = '<label for="audio_engine">模型</label>' +
+            '<select id="audio_engine" class="audio-engine-select">';
+        engineOptions.forEach(function(option) {
+            engineHtml += '<option value="' + option.id + '"' +
+                (option.id === schema.engine ? ' selected' : '') + '>' +
+                option.label + '</option>';
+        });
+        engineHtml += '</select><span class="slider-hint">' +
+            (schema.engine === 'voxcpm' ? 'VoxCPM2 较慢，但音色克隆更接近参考片段' : '') +
+            '</span>';
+        engineRow.innerHTML = engineHtml;
+        fieldset.appendChild(engineRow);
+        engineRow.querySelector('select').addEventListener('change', function() {
+            _switchAudioEngine(this.value);
+        });
+    } else if (schema.engine) {
+        var fixedRow = document.createElement('div');
+        fixedRow.className = 'form-row';
+        fixedRow.innerHTML = '<label>模型</label><span class="slider-hint">' +
+            (schema.engine_label || schema.engine) + '（此语言仅支持该模型）</span>';
+        fieldset.appendChild(fixedRow);
+    }
+
     container.appendChild(fieldset);
 
     schema.fields.forEach(function(field) {
@@ -335,17 +406,29 @@ function _renderAudioParams(schema) {
     syncAudioParams();
 }
 
-function _loadAudioSchema(pipeline, language) {
+function _loadAudioSchema(pipeline, language, engine) {
     var url = '/api/param-schema?pipeline=' + encodeURIComponent(pipeline || 'tts') +
         '&language=' + encodeURIComponent(language || 'en');
+    if (engine) url += '&engine=' + encodeURIComponent(engine);
     return fetch(url)
         .then(function(response) {
             if (!response.ok) throw new Error('param schema unavailable');
             return response.json();
         })
         .catch(function() {
-            return _fallbackAudioSchema(language);
+            return _fallbackAudioSchema(language, engine);
         });
+}
+
+function _switchAudioEngine(engine) {
+    if (!_audioSchema) return;
+    _audioValuesByEngine[_audioSchema.engine] = _currentAudioValues();
+    var language = _audioSchema.language || 'en';
+    var seq = ++_audioRequestSeq;
+    _loadAudioSchema(_audioPipeline, language, engine).then(function(schema) {
+        if (seq !== _audioRequestSeq) return;
+        _renderAudioParams(schema);
+    });
 }
 
 function initAudioParams(containerId, pipeline, langSelect) {
