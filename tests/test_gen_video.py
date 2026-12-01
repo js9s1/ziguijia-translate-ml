@@ -1,6 +1,7 @@
-"""Tests for gen_video delogo rectangle scaling."""
+"""Tests for gen_video caption blur region construction."""
 
 import os
+import re
 import sys
 
 import pytest
@@ -10,26 +11,33 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from gen_video import (  # noqa: E402
     _build_concat_cmd,
     _build_segment_batch_cmd,
-    _delogo_filter,
+    _caption_blur_filter,
     _segment_filter,
+)
+
+_FILTER_RE = re.compile(
+    r"^format=yuv420p,split\[a\]\[b\];"
+    r"\[a\]crop=(\d+):(\d+):(\d+):(\d+),median=radius=(\d+),median=radius=(\d+)\[c\];"
+    r"\[b\]\[c\]overlay=(\d+):(\d+)$"
 )
 
 
 def _parse_filter(filter_str: str) -> dict[str, int]:
-    assert filter_str.startswith("format=yuv420p,delogo=")
-    rect = {}
-    for part in filter_str.split("delogo=", 1)[1].split(":show=", 1)[0].split(":"):
-        key, value = part.split("=")
-        rect[key] = int(value)
-    return rect
+    m = _FILTER_RE.match(filter_str)
+    assert m, f"unexpected filter string: {filter_str}"
+    w, h, x, y, r1, r2, ox, oy = map(int, m.groups())
+    assert r1 == r2, "both median passes must use the same radius"
+    assert (ox, oy) == (x, y), "overlay position must match crop position"
+    return {"x": x, "y": y, "w": w, "h": h, "radius": r1}
 
 
 def test_720p_matches_reference_rectangle():
-    assert _parse_filter(_delogo_filter(1280, 720)) == {
+    assert _parse_filter(_caption_blur_filter(1280, 720)) == {
         "x": 100,
         "y": 600,
         "w": 1060,
         "h": 80,
+        "radius": 8,
     }
 
 
@@ -46,7 +54,7 @@ def test_720p_matches_reference_rectangle():
     ],
 )
 def test_rectangle_stays_inside_frame(width, height):
-    rect = _parse_filter(_delogo_filter(width, height))
+    rect = _parse_filter(_caption_blur_filter(width, height))
     assert rect["x"] >= 0
     assert rect["y"] >= 0
     assert rect["w"] >= 2
@@ -59,18 +67,65 @@ def test_rectangle_stays_inside_frame(width, height):
 
 
 def test_854x480_rectangle():
-    assert _parse_filter(_delogo_filter(854, 480)) == {
+    assert _parse_filter(_caption_blur_filter(854, 480)) == {
         "x": 66,
         "y": 400,
         "w": 706,
         "h": 52,
+        "radius": 8,
     }
 
 
 @pytest.mark.parametrize(("width", "height"), [(None, 480), (854, None), (0, 0)])
 def test_missing_dimensions_raise(width, height):
     with pytest.raises(RuntimeError, match="dimensions"):
-        _delogo_filter(width, height)
+        _caption_blur_filter(width, height)
+
+
+def test_detected_band_full_width():
+    rect = _parse_filter(_caption_blur_filter(1920, 1080, (910, 1024)))
+    # Full-width band; crop+overlay allows edge-to-edge (no margin needed).
+    assert rect["x"] == 0
+    assert rect["y"] == 910
+    assert rect["w"] == 1920
+    assert rect["h"] == 114
+    assert rect["radius"] == 11
+
+
+def test_detected_band_clamped_to_frame():
+    rect = _parse_filter(_caption_blur_filter(1920, 1080, (0, 1080)))
+    assert rect["x"] >= 0
+    assert rect["y"] >= 0
+    assert rect["w"] >= 2
+    assert rect["h"] >= 2
+    assert rect["x"] + rect["w"] <= 1920
+    assert rect["y"] + rect["h"] <= 1080
+
+
+def test_detected_band_odd_values_cover_full_band():
+    rect = _parse_filter(_caption_blur_filter(1920, 1080, (911, 1023)))
+    assert rect["x"] % 2 == 0
+    assert rect["y"] % 2 == 0
+    assert rect["w"] % 2 == 0
+    assert rect["h"] % 2 == 0
+    # Even-alignment must extend the region to cover the odd band.
+    assert rect["y"] <= 911
+    assert rect["y"] + rect["h"] >= 1023
+
+
+def test_radius_override():
+    rect = _parse_filter(_caption_blur_filter(1920, 1080, (910, 1024), radius=4))
+    assert rect["radius"] == 4
+
+
+def test_fallback_rectangle_unchanged_when_no_band():
+    assert _parse_filter(_caption_blur_filter(1280, 720)) == {
+        "x": 100,
+        "y": 600,
+        "w": 1060,
+        "h": 80,
+        "radius": 8,
+    }
 
 
 _BATCH = [

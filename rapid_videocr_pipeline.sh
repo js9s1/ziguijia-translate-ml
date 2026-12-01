@@ -16,8 +16,14 @@
 #   -o, --output FILE      Output SRT file (default: ./output.srt)
 #   -p, --prefix STR       Output filename prefix for intermediate SRT (default: result)
 #   -s, --save-dir DIR     Save raw OCR output to DIR (default: temp dir, auto-cleaned)
+#   -c, --crop-pct N       Keep bottom N% of frame height, or "auto" to detect
+#                          the caption band with the det model
+#                          (default: auto; falls back to 15% / portrait 50%)
 #   --keep-frames          Don't delete the frames directory after processing
 #   -h, --help             Show this help
+#
+# Frames are upscaled 2x (lanczos) after cropping so thin strokes (目 vs 日)
+# survive into the recognition model.
 #
 # Engine selection (via env var OCR_ENGINE):
 #   openvino    — CPU via OpenVINO (default, ~13 fps on Strix Halo, stable)
@@ -43,8 +49,11 @@ OUTPUT_SRT="./output.srt"
 PREFIX="result"
 SAVE_DIR=""
 KEEP_FRAMES=0
+CROP_PCT=auto
 RAPID_VIDEOCR_BIN="${RAPID_VIDEOCR_BIN:-${HOME}/.local/bin/rapid_videocr}"
 PYTHON_BIN="${PYTHON_BIN:-/usr/bin/python3}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CAPTION_DETECT_SCRIPT="${CAPTION_DETECT_SCRIPT:-${SCRIPT_DIR}/detect_caption_band.py}"
 # Shared warm ROCm OCR daemon client (pure stdlib; daemon lives in batch/)
 DAEMON_CLIENT="${DAEMON_CLIENT:-${HOME}/子归家/code_ml/daemon_ocr_client.py}"
 # OCR_MODE=subprocess disables the daemon and runs one subprocess per chunk.
@@ -81,11 +90,10 @@ print(root_dir / 'config.yaml')
 esac
 echo "OCR engine: $OCR_ENGINE"
 
-# Always crop lower portion of frame before OCR (removes watermark/logo/borders)
-# Percentage of frame height to keep from the bottom.  40 = lower 40%.
-# Portrait phone videos usually place subtitles above the bottom quarter,
-# so widen the crop for them (static titles/watermarks are filtered below).
-CROP_PCT=25
+# Always crop before OCR (removes watermark/logo/borders).
+# Crop mode is decided after ffprobe below: auto-detect the caption band
+# with the det model, falling back to a bottom percentage (15% landscape,
+# 50% portrait). A numeric --crop-pct skips detection entirely.
 
 # ---- parse args ----
 while [[ $# -gt 0 ]]; do
@@ -96,6 +104,7 @@ while [[ $# -gt 0 ]]; do
         -o|--output)    OUTPUT_SRT="$2";  shift 2 ;;
         -p|--prefix)    PREFIX="$2";      shift 2 ;;
         -s|--save-dir)  SAVE_DIR="$2";    shift 2 ;;
+        -c|--crop-pct)  CROP_PCT="$2";    shift 2 ;;
         --keep-frames)  KEEP_FRAMES=1;    shift   ;;
         -h|--help)      head -22 "$0";    exit 0   ;;
         *) echo "Unknown option: $1"; exit 1 ;;
@@ -117,12 +126,38 @@ INPUT_VIDEO="$(realpath "$INPUT_VIDEO")"
 FRAMES_DIR="$(realpath -m "$FRAMES_DIR")"
 OUTPUT_SRT="$(realpath -m "$OUTPUT_SRT")"
 
-# Portrait videos (height > width) need a taller crop; subtitle text often
-# sits above the bottom quarter while a decorative title fills the border.
 VIDEO_W="$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$INPUT_VIDEO" 2>/dev/null | head -1)"
 VIDEO_H="$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$INPUT_VIDEO" 2>/dev/null | head -1)"
+IS_PORTRAIT=0
 if [[ "$VIDEO_W" =~ ^[0-9]+$ && "$VIDEO_H" =~ ^[0-9]+$ && "$VIDEO_H" -gt "$VIDEO_W" ]]; then
-    CROP_PCT=50
+    IS_PORTRAIT=1
+fi
+
+# ---- resolve crop region ----
+# auto: run the det model on sampled frames and crop to the found band.
+# Falls back to a bottom percentage (15% landscape, 50% portrait).
+CROP_FILTER=""
+CROP_DESC=""
+if [[ "$CROP_PCT" == "auto" ]]; then
+    echo "[0/4] Detecting caption band (sampled frames, det-only)..."
+    BAND="$("${PYTHON_BIN}" "${CAPTION_DETECT_SCRIPT}" "$INPUT_VIDEO" 2>/dev/null || true)"
+    if [[ "$BAND" =~ ^[0-9]+,[0-9]+$ && "$VIDEO_H" =~ ^[0-9]+$ ]]; then
+        BAND_Y0="${BAND%,*}"
+        BAND_Y1="${BAND#*,}"
+        if (( BAND_Y1 - BAND_Y0 >= 20 && BAND_Y1 <= VIDEO_H )); then
+            CROP_FILTER="crop=iw:$((BAND_Y1 - BAND_Y0)):0:${BAND_Y0}"
+            CROP_DESC="auto band ${BAND_Y0}-${BAND_Y1}px"
+        fi
+    fi
+    if [[ -z "$CROP_FILTER" ]]; then
+        CROP_PCT=$(( IS_PORTRAIT ? 50 : 15 ))
+        CROP_DESC="fallback lower ${CROP_PCT}%"
+        echo "  No caption band found — falling back to lower ${CROP_PCT}%"
+    fi
+fi
+if [[ -z "$CROP_FILTER" ]]; then
+    CROP_FILTER="crop=iw:ih*${CROP_PCT}/100:0:ih*(100-${CROP_PCT})/100"
+    [[ -z "$CROP_DESC" ]] && CROP_DESC="lower ${CROP_PCT}%"
 fi
 
 echo "=== RapidVideOCR Pipeline ==="
@@ -132,13 +167,15 @@ echo "Output:     $OUTPUT_SRT"
 if [[ -n "$SAVE_DIR" ]]; then
     echo "Raw save:  $SAVE_DIR"
 fi
-echo "Crop:      lower ${CROP_PCT}%"
+echo "Crop:      ${CROP_DESC} (2x lanczos upscale)"
 echo ""
 
-# ---- 1. Extract frames at given FPS (cropped to lower portion) ----
-CROP_FILTER="crop=iw:ih*${CROP_PCT}/100:0:ih*(100-${CROP_PCT})/100"
-EXTRACT_FILTER="fps=${FPS},${CROP_FILTER}"
-echo "[1/4] Extracting frames at ${FPS}fps (lower ${CROP_PCT}%)..."
+# ---- 1. Extract frames at given FPS (cropped, 2x upscale) ----
+# 2x lanczos upscale preserves thin strokes (e.g. 目 vs 日) for the rec model.
+# rapidocr's Global.max_side_len must be >= 2x frame width for this to survive
+# (set to 8192 in the package config.yaml).
+EXTRACT_FILTER="fps=${FPS},${CROP_FILTER},scale=iw*2:ih*2:flags=lanczos"
+echo "[1/4] Extracting frames at ${FPS}fps (${CROP_DESC}, 2x upscale)..."
 mkdir -p "$FRAMES_DIR"
 rm -f "$FRAMES_DIR"/*.png
 ffmpeg -y -i "$INPUT_VIDEO" -vf "${EXTRACT_FILTER}" -c:v png "$FRAMES_DIR/frame_%05d.png" 2>&1 | tail -1

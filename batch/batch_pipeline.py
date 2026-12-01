@@ -137,7 +137,12 @@ TRANSLATE_SCRIPT = os.environ.get(
 
 # OCR settings
 OCR_FPS = 3
-OCR_CROP_PCT = 25           # keep lower 25% of frame
+OCR_CROP_PCT = 25           # keep lower 25% of frame (fallback when auto-detect fails)
+OCR_AUTO_CROP = os.environ.get("OCR_AUTO_CROP", "1").strip().lower() not in {"0", "false", "no"}
+CAPTION_DETECT_PYTHON = os.environ.get("CAPTION_DETECT_PYTHON", "/usr/bin/python3")
+CAPTION_DETECT_SCRIPT = Path(
+    os.environ.get("CAPTION_DETECT_SCRIPT", str(PROJECT_ROOT.parent / "detect_caption_band.py"))
+)
 OCR_CHUNK_SIZE = 800        # frames per rapid_videocr chunk
 PREWARM_CHUNKS_AHEAD = 1    # prewarm the translate daemon while the last N OCR chunks run
 
@@ -385,6 +390,30 @@ def run_daemon_ocr(chunk_dir, prefix):
 # OCR pipeline (adapted from code_ml/rapid_videocr_pipeline.sh)
 # ===================================================================
 
+def detect_caption_band(video_path) -> tuple[int, int] | None:
+    """Run code_ml/detect_caption_band.py; return (y0, y1) or None.
+
+    The detection script needs rapidocr + openvino + PIL; it forces the
+    openvino engine, so it runs under CAPTION_DETECT_PYTHON independent
+    of the ROCm stack this pipeline uses.
+    """
+    if not CAPTION_DETECT_SCRIPT.is_file():
+        return None
+    try:
+        out = subprocess.run(
+            [CAPTION_DETECT_PYTHON, str(CAPTION_DETECT_SCRIPT), str(video_path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.match(r"^(\d+),(\d+)$", out.stdout.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
 def run_ocr(video_path, output_srt, keep_frames=False):
     """
     Extract frames, run rapid_videocr, merge duplicates → SRT file.
@@ -396,12 +425,54 @@ def run_ocr(video_path, output_srt, keep_frames=False):
 
     print(f"  OCR engine: {OCR_ENGINE} (rapid_videocr ROCm copy)")
 
+    # ---- 0. Resolve the crop region ----
+    # Auto-detect the caption band with the det model (same detector as
+    # code_ml/rapid_videocr_pipeline.sh); fall back to a bottom percentage
+    # (portrait videos keep their subtitles higher, so use 50% there).
+    crop_filter = None
+    crop_desc = None
+    if OCR_AUTO_CROP:
+        print("  [0/4] Detecting caption band (sampled frames, det-only)…")
+        band = detect_caption_band(video_path)
+        if band is not None:
+            y0, y1 = band
+            if y1 - y0 >= 20:
+                crop_filter = f"crop=iw:{y1 - y0}:0:{y0}"
+                crop_desc = f"auto band {y0}-{y1}px"
+        if crop_filter is None:
+            # Portrait fallback: probe dimensions.
+            pct = OCR_CROP_PCT
+            try:
+                probe = subprocess.run(
+                    [
+                        "ffprobe", "-v", "error",
+                        "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height",
+                        "-of", "csv=p=0", str(video_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                parts = probe.stdout.strip().split(",")
+                if len(parts) == 2 and all(p.isdigit() for p in parts):
+                    w, h = map(int, parts)
+                    if h > w:
+                        pct = 50
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            crop_filter = f"crop=iw:ih*{pct}/100:0:ih*(100-{pct})/100"
+            crop_desc = f"fallback lower {pct}%"
+            print(f"    No caption band found — falling back to lower {pct}%")
+    if crop_filter is None:
+        crop_filter = f"crop=iw:ih*{OCR_CROP_PCT}/100:0:ih*(100-{OCR_CROP_PCT})/100"
+        crop_desc = f"lower {OCR_CROP_PCT}%"
+
     # ---- 1. Extract frames ----
-    print(f"  [1/4] Extracting frames (fps={OCR_FPS}, lower {OCR_CROP_PCT}%)…")
-    crop_filter = (
-        f"crop=iw:ih*{OCR_CROP_PCT}/100:0:ih*(100-{OCR_CROP_PCT})/100"
-    )
-    extract_filter = f"fps={OCR_FPS},{crop_filter}"
+    # 2x lanczos upscale preserves thin strokes (e.g. 目 vs 日) for the rec
+    # model; the daemon's Global.max_side_len (8192) keeps it intact.
+    extract_filter = f"fps={OCR_FPS},{crop_filter},scale=iw*2:ih*2:flags=lanczos"
+    print(f"  [1/4] Extracting frames (fps={OCR_FPS}, {crop_desc}, 2x upscale)…")
 
     frames_dir.mkdir(parents=True, exist_ok=True)
     # Clean old frames

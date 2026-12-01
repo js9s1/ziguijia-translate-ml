@@ -13,6 +13,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,35 +26,88 @@ from video_util import read_srt_text
 
 VAAPI_DEVICE = "/dev/dri/renderD128"
 
+CAPTION_DETECT_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "detect_caption_band.py"
+)
+
 # Chinese-text band in the reference 1280x720 frame (x, y, w, h).
 # The downloaded/uploaded source videos are 720p-derived, so the
-# original coordinates were tuned for that size.
+# original coordinates were tuned for that size. Used only as a fallback
+# when caption-band detection fails.
 _DELOGO_BASE_W = 1280
 _DELOGO_BASE_H = 720
 _DELOGO_BASE_RECT = (100, 600, 1060, 80)
 
 
-def _delogo_filter(width: int | None, height: int | None) -> str:
-    """Build the delogo filter, scaled to the video's actual dimensions.
+def _detect_caption_band(video_path: str) -> tuple[int, int] | None:
+    """Run detect_caption_band.py; return (y0, y1) band or None on failure."""
+    if not os.path.isfile(CAPTION_DETECT_SCRIPT):
+        return None
+    try:
+        out = subprocess.run(
+            [sys.executable, CAPTION_DETECT_SCRIPT, video_path],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.match(r"^(\d+),(\d+)$", out.stdout.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
 
-    The rectangle is authored against a 1280x720 frame; hard-coding those
-    coordinates broke smaller uploads (e.g. 854x480) with "Logo area is
-    outside of the frame".
+
+def _caption_blur_filter(
+    width: int | None,
+    height: int | None,
+    band: tuple[int, int] | None = None,
+    radius: int | None = None,
+) -> str:
+    """Build a region-blur filter graph for hiding captions.
+
+    Splits the frame, crops the caption region, applies a double-pass
+    spatial median blur, and overlays it back. Median was chosen over
+    Gaussian/box blur because it replaces text strokes with the actual
+    local background: no blur haze on flat backgrounds, minimal damage
+    to background texture, and the result is unreadable even to OCR
+    (a single gblur pass leaves enough residual contrast that OCR can
+    still recover the text).
+
+    When *band* (y0, y1, in source pixels) is given — from caption-band
+    detection — the full-width band is used. Otherwise fall back to the
+    hard-coded rectangle scaled from the 1280x720 reference.
     """
     if not width or not height:
         raise RuntimeError("Cannot determine video dimensions for blur")
-    x, y, w, h = _DELOGO_BASE_RECT
-    x = int(round(x * width / _DELOGO_BASE_W))
-    y = int(round(y * height / _DELOGO_BASE_H))
-    w = int(round(w * width / _DELOGO_BASE_W))
-    h = int(round(h * height / _DELOGO_BASE_H))
-    # Keep the rectangle aligned to even pixels for yuv420p chroma planes.
+    if band is not None:
+        y0, y1 = band
+        # Cover the full band: floor y0 to even, ceil y1 to even so the
+        # rectangle never leaves a 1px strip of subtitle unblurred.
+        y = max(0, y0 - y0 % 2)
+        y1e = min(height, y1 + (y1 % 2))
+        x, w, h = 0, width, y1e - y
+    else:
+        x, y, w, h = _DELOGO_BASE_RECT
+        x = int(round(x * width / _DELOGO_BASE_W))
+        y = int(round(y * height / _DELOGO_BASE_H))
+        w = int(round(w * width / _DELOGO_BASE_W))
+        h = int(round(h * height / _DELOGO_BASE_H))
+    # Keep the crop/overlay rectangle aligned to even pixels for
+    # yuv420p chroma planes (crop+overlay allow edge-to-edge regions,
+    # unlike delogo which required a >=2px margin).
     x, y, w, h = (v - v % 2 for v in (x, y, w, h))
     w = max(2, w)
     h = max(2, h)
     x = max(0, min(x, width - w))
     y = max(0, min(y, height - h))
-    return f"format=yuv420p,delogo=x={x}:y={y}:w={w}:h={h}:show=0"
+    if radius is None:
+        radius = max(8, h // 10)
+    return (
+        f"format=yuv420p,split[a][b];"
+        f"[a]crop={w}:{h}:{x}:{y},median=radius={radius},median=radius={radius}[c];"
+        f"[b][c]overlay={x}:{y}"
+    )
 
 
 def _segment_filter(batch: list[dict], use_vaapi: bool) -> tuple[str, str]:
@@ -487,7 +541,7 @@ def main():
         "--blur",
         action="store_true",
         default=False,
-        help="Apply delogo filter to blur Chinese text before final mux",
+        help="Apply region blur to hide Chinese text before final mux",
     )
     args = parser.parse_args()
 
@@ -647,11 +701,17 @@ def main():
 
     try:
         if args.blur:
-            print(f"Applying delogo filter to blur Chinese text ({video_info['width']}x{video_info['height']})...")
-            # The delogo filter is software-only and doesn't play well
-            # with ffmpeg's auto-inserted VAAPI scaler when hwupload
-            # is in the graph.  Run the blur pass entirely on CPU
-            # then encode with software x265 — simpler and reliable.
+            print(f"Applying region blur to hide Chinese text ({video_info['width']}x{video_info['height']})...")
+            band = _detect_caption_band(args.video_file)
+            if band:
+                print(f"Caption band detected: y={band[0]}-{band[1]}px — blurring that band")
+            else:
+                print("Caption band detection failed — using fallback blur rectangle")
+            # The blur filter graph (split/crop/gblur/overlay) is
+            # software-only and doesn't play well with ffmpeg's
+            # auto-inserted VAAPI scaler when hwupload is in the graph.
+            # Run the blur pass entirely on CPU then encode with
+            # software x264 — simpler and reliable.
             blur_cmd = [
                 "ffmpeg",
                 "-y",
@@ -662,7 +722,7 @@ def main():
                 "-i",
                 audio_wav,
                 "-vf",
-                _delogo_filter(video_info["width"], video_info["height"]),
+                _caption_blur_filter(video_info["width"], video_info["height"], band),
                 "-c:v",
                 "libx264",
                 "-crf",
