@@ -35,15 +35,16 @@ def build_ocr_params():
         return None
     from rapidocr.utils.typings import EngineType, ModelType
 
-    # PP-OCRv6 medium models: better on thin strokes (目 vs 日) than small.
-    # max_side_len 8192 keeps the pipeline's 2x lanczos upscale intact
-    # (default 2000 would downscale 2x-upscaled frames back down).
+    # PP-OCRv6 small models: medium did not measurably improve subtitle
+    # accuracy here but ran ~2-3x slower. max_side_len 8192 keeps the
+    # pipeline's 2x lanczos upscale intact (default 2000 would downscale
+    # 2x-upscaled frames back down).
     return {
         "Det.engine_type": EngineType.TORCH,
         "Cls.engine_type": EngineType.TORCH,
         "Rec.engine_type": EngineType.TORCH,
-        "Det.model_type": ModelType.MEDIUM,
-        "Rec.model_type": ModelType.MEDIUM,
+        "Det.model_type": ModelType.SMALL,
+        "Rec.model_type": ModelType.SMALL,
         "EngineConfig.torch.use_cuda": True,
         "Global.model_root_dir": ROM_DETECT_MODELS,
         "Global.max_side_len": 8192,
