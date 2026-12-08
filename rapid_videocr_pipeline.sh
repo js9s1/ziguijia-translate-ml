@@ -362,9 +362,10 @@ def edit_distance(a, b):
 def is_similar(a, b):
     \"\"\"Check if two texts are the same cue with OCR jitter.
 
-    Adjacent frames of one cue differ by at most one character.  A real
-    subtitle change (e.g. 基督 -> 佛, 饿鬼道 -> 地狱道) differs more and
-    must stay a separate cue.
+    Adjacent frames of one cue differ by at most one character, or by up
+    to two substitutions when both strings have the same length.  A real
+    subtitle change (e.g. 基督 -> 佛, 饿鬼道 -> 地狱道) changes the length
+    and must stay a separate cue.
     \"\"\"
     if not a or not b:
         return False
@@ -376,7 +377,10 @@ def is_similar(a, b):
     na, nb = norm(a), norm(b)
     if not na or not nb:
         return False
-    return edit_distance(na, nb) <= 1
+    dist = edit_distance(na, nb)
+    if dist <= 1:
+        return True
+    return len(na) == len(nb) and dist <= 2
 
 merged = []
 for time_line, text in entries:

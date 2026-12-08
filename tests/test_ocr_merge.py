@@ -69,7 +69,7 @@ def test_short_chinese_cue_survives_merge(tmp_path):
         + ["R 但是", "但是"]
         + ["后续字幕"] * 3
         + ["A", "一一一"]
-        + ["结尾字幕"] * 3
+        + ["谢谢观看"] * 3
     )
     cue_texts = _run_merge(tmp_path, texts)
 
@@ -81,8 +81,22 @@ def test_short_chinese_cue_survives_merge(tmp_path):
     # Adjacent duplicate frames merge into one cue.
     assert cue_texts.count("测试字幕一") == 1
     assert cue_texts.count("后续字幕") == 1
-    assert cue_texts.count("结尾字幕") == 1
+    assert cue_texts.count("谢谢观看") == 1
     assert len(cue_texts) == 4
+
+
+def test_same_length_ocr_variant_merges(tmp_path):
+    texts = (
+        ["测试字幕一"] * 4
+        + ["欲火焚烧"] * 3
+        + ["獄火黄烧"] * 2
+        + ["谢谢观看"] * 3
+    )
+    cue_texts = _run_merge(tmp_path, texts)
+
+    assert cue_texts.count("欲火焚烧") == 1
+    assert "獄火黄烧" not in cue_texts
+    assert len(cue_texts) == 3
 
 
 def test_distinct_consecutive_cues_stay_separate(tmp_path):
