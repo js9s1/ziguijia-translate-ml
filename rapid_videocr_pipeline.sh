@@ -282,7 +282,6 @@ echo "[4/4] Merging adjacent duplicate segments..."
 "${PYTHON_BIN}" -c "
 import re
 from collections import Counter
-from difflib import SequenceMatcher
 
 with open('${RAW_SRT}') as f:
     raw = f.read()
@@ -314,7 +313,22 @@ if dynamic_lines:
     ]
     entries = [(time_line, text) for time_line, text in entries if text]
 
-noise_lines = {line for line, count in line_counts.items() if count == 1}
+# Drop one-frame OCR hallucinations, but never drop a one-off line that
+# contains Chinese text: a short real cue is often recognized slightly
+# differently in each frame (e.g. R 但是 + 但是), so every variant can
+# appear exactly once.  Only non-Chinese fragments and counting-character
+# noise (一, 一一一) are safe to remove this way.
+def has_han(s):
+    return re.search(r'[\u4e00-\u9fff]', s) is not None
+
+def is_count_noise(s):
+    s = re.sub(r'\s+', '', s)
+    return bool(s) and set(s) <= set('零一二三四五六七八九十百千万两〇')
+
+noise_lines = {
+    line for line, count in line_counts.items()
+    if count == 1 and (not has_han(line) or is_count_noise(line))
+}
 if len(entries) > 10:
     entries = [
         (time_line, '\n'.join(ln for ln in text.split('\n') if ln.strip() and ln.strip() not in noise_lines))
@@ -324,11 +338,34 @@ if len(entries) > 10:
 
 def clean_text(t):
     t = re.sub(r'^1[\n\s]*', '', t)
+    if has_han(t):
+        # Strip a stray Latin/digit prefix OCR glued to a Chinese line
+        # (e.g. R 但是 -> 但是).
+        t = re.sub(r'^[A-Za-z0-9\s]+', '', t)
     t = re.sub(r'^[\d\W]+', '', t)
     return t.strip()
 
-def is_similar(a, b, threshold=0.75):
-    \"\"\"Check if two texts are similar enough to merge.\"\"\"
+def edit_distance(a, b):
+    \"\"\"Levenshtein distance between two short strings.\"\"\"
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+def is_similar(a, b):
+    \"\"\"Check if two texts are the same cue with OCR jitter.
+
+    Adjacent frames of one cue differ by at most one character.  A real
+    subtitle change (e.g. 基督 -> 佛, 饿鬼道 -> 地狱道) differs more and
+    must stay a separate cue.
+    \"\"\"
     if not a or not b:
         return False
     if a == b:
@@ -339,24 +376,26 @@ def is_similar(a, b, threshold=0.75):
     na, nb = norm(a), norm(b)
     if not na or not nb:
         return False
-    return SequenceMatcher(None, na, nb).ratio() >= threshold
+    return edit_distance(na, nb) <= 1
 
 merged = []
 for time_line, text in entries:
     cleaned = clean_text(text)
     if not cleaned:
         continue
-    if merged and is_similar(cleaned, merged[-1][1]):
-        # Merge: extend end time, keep the longer/more complete text
+    if merged and any(is_similar(cleaned, seen) for seen in merged[-1][2]):
+        # Merge: extend end time, keep the most common OCR variant
         end_time = time_line.split(' --> ')[1]
         prev_start = merged[-1][0].split(' --> ')[0]
-        best_text = cleaned if len(cleaned) > len(merged[-1][1]) else merged[-1][1]
-        merged[-1] = (prev_start + ' --> ' + end_time, best_text)
+        counts = merged[-1][2]
+        counts[cleaned] += 1
+        best_text = counts.most_common(1)[0][0]
+        merged[-1] = (prev_start + ' --> ' + end_time, best_text, counts)
     else:
-        merged.append((time_line, cleaned))
+        merged.append((time_line, cleaned, Counter({cleaned: 1})))
 
 out_lines = []
-for i, (time_line, text) in enumerate(merged, 1):
+for i, (time_line, text, _counts) in enumerate(merged, 1):
     out_lines.append(str(i))
     out_lines.append(time_line)
     out_lines.append(text)
