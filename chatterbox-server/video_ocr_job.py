@@ -5,6 +5,7 @@ import subprocess
 import uuid
 
 from config import RAPID_VIDEOCR_PIPELINE_SCRIPT, VIDEO_DIR
+from job_params import get_output_params
 from jobqueue import get_job_queue
 from log_utils import job_log
 from video_util import open_proc_log, read_srt_text
@@ -42,10 +43,11 @@ def _run_ocr_only_job(job_data: dict):
     access_code = job_data["access_code"]
     output_dir = job_data["output_dir"]
 
-    # Derive output SRT name from the video filename
+    # Output name comes from the canonical envelope; fall back to the
+    # video filename for jobs created before the envelope.
     video_basename = os.path.basename(video_file)
     base = os.path.splitext(video_basename)[0]
-    output_srt_name = job_data.get("output_srt_name", base + "_ocr.srt")
+    output_srt_name = get_output_params(job_data).get("filename") or (base + "_ocr.srt")
 
     os.makedirs(output_dir, exist_ok=True)
     log_file = os.path.join(output_dir, "job.log")
@@ -99,7 +101,7 @@ def process_ocr_only(video_file, user_id: int = None) -> dict:
         "access_code": access_code,
         "video_file": video_path,
         "output_dir": output_dir,
-        "output_srt_name": output_srt_name,
+        "filename": output_srt_name,
         "user_id": user_id,
     }
 
