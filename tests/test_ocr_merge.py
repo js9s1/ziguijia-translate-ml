@@ -85,6 +85,29 @@ def test_short_chinese_cue_survives_merge(tmp_path):
     assert len(cue_texts) == 4
 
 
+def test_latin_only_cues_dropped_in_chinese_video(tmp_path):
+    texts = (
+        ["测试字幕一"] * 4
+        + ["A"] * 3
+        + ["UNAR"] * 3
+        + ["中间字幕"] * 3
+        + ["谢谢观看"] * 3
+    )
+    cue_texts = _run_merge(tmp_path, texts)
+
+    assert "A" not in cue_texts
+    assert "UNAR" not in cue_texts
+    assert cue_texts == ["测试字幕一", "中间字幕", "谢谢观看"]
+
+
+def test_latin_only_cues_kept_in_english_video(tmp_path):
+    texts = ["Hello"] * 4 + ["A"] * 3 + ["World"] * 3
+    cue_texts = _run_merge(tmp_path, texts)
+
+    assert "A" in cue_texts
+    assert cue_texts == ["Hello", "A", "World"]
+
+
 def test_same_length_ocr_variant_merges(tmp_path):
     texts = (
         ["测试字幕一"] * 4
