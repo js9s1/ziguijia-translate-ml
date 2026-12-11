@@ -659,20 +659,20 @@ def _count_srt_entries(srt_path):
         return 0
 
 
-def _is_latin_only(text):
+def _is_latin_noise(text):
     s = re.sub(r"[\s\W_]+", "", text)
-    return bool(s) and s.isascii() and s.isalpha()
+    return bool(s) and s.isascii() and s.isalpha() and s.lower() != "ok"
 
 
-def _drop_latin_only_noise(merged):
+def _drop_latin_noise(merged):
     """Drop letter-only cues in a mostly-Chinese OCR result.
 
     These are repeated background/watermark hallucinations (N, A, UNAR)
-    that are not dialogue.  English videos keep them.
+    that are not dialogue.  English videos keep them; a lone OK is kept.
     """
     han_cues = sum(1 for _, text in merged if re.search(r"[\u4e00-\u9fff]", text))
     if merged and han_cues * 2 > len(merged):
-        return [(tl, text) for tl, text in merged if not _is_latin_only(text)]
+        return [(tl, text) for tl, text in merged if not _is_latin_noise(text)]
     return merged
 
 
@@ -695,7 +695,7 @@ def _merge_srt(raw_srt_path, output_srt_path):
         else:
             merged.append((time_line, cleaned))
 
-    merged = _drop_latin_only_noise(merged)
+    merged = _drop_latin_noise(merged)
 
     out_lines = []
     for i, (time_line, text) in enumerate(merged, 1):

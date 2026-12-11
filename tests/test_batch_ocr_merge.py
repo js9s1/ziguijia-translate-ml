@@ -29,14 +29,16 @@ def _merge(tmp_path, texts):
 def test_latin_only_noise_dropped_in_chinese_video(tmp_path):
     merged = _merge(
         tmp_path,
-        ["测试字幕一"] * 3
+        ["开头字幕"] * 3
+        + ["测试字幕一"] * 3
         + ["A"] * 3
         + ["UNAR"] * 3
+        + ["OK"] * 3
         + ["中间字幕"] * 3
         + ["谢谢观看"] * 3,
     )
     texts = [text for _, text in merged]
-    assert texts == ["测试字幕一", "中间字幕", "谢谢观看"]
+    assert texts == ["开头字幕", "测试字幕一", "OK", "中间字幕", "谢谢观看"]
 
 
 def test_latin_only_cues_kept_in_english_video(tmp_path):

@@ -401,14 +401,14 @@ for time_line, text in entries:
 # In a mostly-Chinese video, cues made only of Latin letters are OCR noise
 # from the background/watermarks (N, A, UNAR, ...).  They repeat often
 # enough to survive the one-off filter, so drop them after merging
-# (English videos keep them).
-def is_latin_only(text):
+# (English videos keep them; a lone "OK" is kept as real speech).
+def is_latin_noise(text):
     s = re.sub(r'[\s\W_]+', '', text)
-    return bool(s) and s.isascii() and s.isalpha()
+    return bool(s) and s.isascii() and s.isalpha() and s.lower() != 'ok'
 
 han_cues = sum(1 for _, text, _ in merged if has_han(text))
 if merged and han_cues * 2 > len(merged):
-    merged = [item for item in merged if not is_latin_only(item[1])]
+    merged = [item for item in merged if not is_latin_noise(item[1])]
 
 out_lines = []
 for i, (time_line, text, _counts) in enumerate(merged, 1):

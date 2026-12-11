@@ -87,9 +87,11 @@ def test_short_chinese_cue_survives_merge(tmp_path):
 
 def test_latin_only_cues_dropped_in_chinese_video(tmp_path):
     texts = (
-        ["测试字幕一"] * 4
+        ["开头字幕"] * 3
+        + ["测试字幕一"] * 4
         + ["A"] * 3
         + ["UNAR"] * 3
+        + ["OK"] * 3
         + ["中间字幕"] * 3
         + ["谢谢观看"] * 3
     )
@@ -97,7 +99,8 @@ def test_latin_only_cues_dropped_in_chinese_video(tmp_path):
 
     assert "A" not in cue_texts
     assert "UNAR" not in cue_texts
-    assert cue_texts == ["测试字幕一", "中间字幕", "谢谢观看"]
+    assert "OK" in cue_texts
+    assert cue_texts == ["开头字幕", "测试字幕一", "OK", "中间字幕", "谢谢观看"]
 
 
 def test_latin_only_cues_kept_in_english_video(tmp_path):
