@@ -330,7 +330,7 @@ def _run_video_ning_extract_srt_job(job_data: dict):
     video_number = job_data["video_number"]
     access_code = job_data["access_code"]
     output_dir = job_data["output_dir"]
-    engine = job_data.get("extract_engine") or "ocr"
+    engine = get_video_params(job_data).get("extract_engine") or "ocr"
 
     os.makedirs(output_dir, exist_ok=True)
     log_file = os.path.join(output_dir, "job.log")
