@@ -75,7 +75,7 @@ VOXCPM_RETRY_RATIO = float(os.environ.get("VOXCPM_RETRY_RATIO", "2.0"))
 VOXCPM_RETRY_RATIO_NON_CJK = float(os.environ.get("VOXCPM_RETRY_RATIO_NON_CJK", "20.0"))
 # VoxCPM2 always runs in hi-fi ("ultimate") clone mode with this reference
 # clip.  The matching transcript is per-language: ning_prompt.<lang>.txt next
-# to the WAV (ning_prompt.txt is the source Cantonese transcript).
+# to the WAV (ning_prompt.txt is the source Mandarin transcript).
 VOXCPM_PROMPT_WAV = os.environ.get("VOXCPM_PROMPT_WAV", DEFAULT_AUDIO_PROMPT_PATH)
 GEN_AUDIO_SCRIPT = os.environ.get(
     "GEN_AUDIO_SCRIPT",

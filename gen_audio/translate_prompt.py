@@ -4,8 +4,10 @@
 VoxCPM always clones from ``assets/ning_prompt.wav``.  Hi-fi cloning also
 needs the clip's transcript in the *target* language, stored as
 ``ning_prompt.<language>.txt`` next to the WAV.  This script translates the
-source Cantonese transcript (``ning_prompt.txt``) with the warm translate
-daemon (HY-MT).
+source transcript (``ning_prompt.txt``) with the warm translate daemon
+(HY-MT).  ``--source-lang`` names the language actually spoken in the clip;
+that language reuses the source text verbatim, every other language is
+translated.
 
 Usage:
     python3 gen_audio/translate_prompt.py
@@ -95,6 +97,11 @@ def main() -> int:
         action="store_true",
         help="Overwrite existing ning_prompt.<lang>.txt files",
     )
+    parser.add_argument(
+        "--source-lang",
+        default="yue",
+        help="language code spoken in ning_prompt.wav (default: yue)",
+    )
     args = parser.parse_args()
 
     stem = os.path.splitext(VOXCPM_PROMPT_WAV)[0]
@@ -116,7 +123,7 @@ def main() -> int:
         if os.path.exists(out_path) and not args.force:
             print(f"{code:5s} {name:18s} skip (exists)")
             continue
-        text = source_text if code == "yue" else _translate_text(source_text, name)
+        text = source_text if code == args.source_lang else _translate_text(source_text, name)
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         print(f"{code:5s} {name:18s} {text}")

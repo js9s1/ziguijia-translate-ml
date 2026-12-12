@@ -121,16 +121,20 @@ next to the Vulkan binary, or point `WHISPER_LIB_DIR` at them. Rebuild with
   VoxCPM2 (2B, 48 kHz) instance serves the daemon and generations are
   serialized; translation modes are UI-hidden for Cantonese.
 - **Shared reference clip** — Chatterbox also uses `assets/ning_prompt.wav`
-  (the 5.6 s / 35.62–41.22 s cut of `std_ning.wav`); the full `std_ning.wav`
-  was noisier. Chatterbox defaults are temperature `0.3`, CFG weight `0.25`,
-  and exaggeration `0.3`; these live in `chatterbox-server/config.py` as the
-  single source used by the schema, job handlers, subprocesses, and UI fallback.
+  (5.94 s cut of `~/YN新.wav`, rebuilt 2026-12-12; Mandarin source). The
+  previous 6.2 s Cantonese clip and the older 43 s `std_ning.wav` are kept in
+  `assets/prompt_backup_20261212/`. Chatterbox caches conditionals at model
+  load, so restart the TTS daemon after swapping the clip. Chatterbox defaults
+  are temperature `0.3`, CFG weight `0.25`, and exaggeration `0.3`; these live
+  in `chatterbox-server/config.py` as the single source used by the schema,
+  job handlers, subprocesses, and UI fallback.
 - **VoxCPM2 is always hi-fi** — `assets/ning_prompt.wav` is always the
   reference clip and is passed as both the continuation prompt and the
   isolated reference. The prompt transcript is
   `ning_prompt.<language>.txt` (e.g. `ning_prompt.en.txt`), translated from the
-  source `ning_prompt.txt`; `ning_prompt.yue.txt` is the original Cantonese.
-  Regenerate the set with `python3 gen_audio/translate_prompt.py --force`.
+  source `ning_prompt.txt` (Mandarin); `zh` reuses the source verbatim and
+  `yue` is a Cantonese translation. Regenerate with
+  `python3 gen_audio/translate_prompt.py --force --source-lang zh`.
 - **VoxCPM2 output guard** — VoxCPM occasionally collapses into a clipped /
   square-wave signal. The daemon removes DC offset, peak-limits to 0.95, and
   retries collapsed or broadband output with a fresh seed before it reaches the
